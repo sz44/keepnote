@@ -40,6 +40,8 @@ time{font-size:12px;color:var(--dim)}
 .preview{color:var(--dim);font-size:13.5px;margin-top:5px;line-height:20px}
 [aria-current=true] time,[aria-current=true] strong{color:var(--blue)}
 mark{background:var(--mark);color:inherit;border-radius:2px}
+#cloud{color:var(--blue);padding:5px}
+#notice{position:fixed;bottom:78px;left:50%;transform:translateX(-50%);padding:10px;background:var(--ink);color:var(--paper);border-radius:8px}
 footer{border-top:1px solid var(--border);padding:9px 20px 9px 26px;justify-content:space-between;color:var(--dim);font-size:13px}
 main{flex:1}
 .bar{padding:16px 23px;gap:5px}
@@ -70,6 +72,15 @@ article{width:calc(100% - 44px);margin-top:15px}
 #meta{margin:10px 0 20px}
 #query{font-size:16px}
 }
+#openBackups,#backups button{color:var(--blue);padding:6px;border-radius:6px}
+#backups{background:var(--paper);color:var(--ink);width:min(430px,92vw);border:1px solid var(--border);border-radius:14px;padding:22px;max-height:90dvh}
+#backups::backdrop{background:#10172a60}
+#backups .line{justify-content:space-between;align-items:center}
+#backupHeading{font-size:20px}
+#backups p{font-size:14px;color:var(--dim);margin:12px 0}
+#backups select,#preview{display:block;width:100%;padding:9px;margin:6px 0 12px;background:var(--side);color:inherit;border:1px solid var(--border);border-radius:6px;font:inherit}
+#preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:23dvh;overflow:auto}
+#backups button:disabled{opacity:.5;cursor:default}
 </style>
 <aside>
 <header>
@@ -83,7 +94,7 @@ article{width:calc(100% - 44px);margin-top:15px}
 </header>
 <label class="search"><span style="display:flex" data-icon="search"></span><input id="query" type="search" aria-label="Search notes" placeholder="Search notes" autocomplete="off"><kbd>/</kbd></label>
 <nav id="list" aria-label="Notes"></nav>
-<footer><span id="count"></span><button class="icon" id="theme" title="Dark mode" data-icon="moon"></button></footer>
+<footer><span id="count"></span><button id="cloud" hidden aria-live="polite" title="Sync notes"></button><button hidden id="openBackups">Backups</button><button class="icon" id="theme" title="Dark mode" data-icon="moon"></button></footer>
 </aside>
 <main>
 <div class="bar">
@@ -101,6 +112,18 @@ article{width:calc(100% - 44px);margin-top:15px}
 </article>
 <p id="empty" hidden></p>
 </main>
+<dialog id="backups" aria-labelledby="backupHeading">
+ <div class="line"><strong id="backupHeading">Backups</strong><button id="closeBackups">Close</button></div>
+ <p>Daily at 03:00 UTC. Backups include only notes already synced to the cloud.</p>
+ <button id="backupNow">Back up now</button>
+ <p id="backupStatus" role="status"></p>
+ <label>Snapshot<select id="snapshotDate"></select></label>
+ <label>Note<select id="snapshotNote"></select></label>
+ <pre id="preview"></pre>
+ <p>Restoring creates new copies and leaves existing notes unchanged.</p>
+ <div class="line"><button id="restoreOne">Restore copy</button><button id="restoreAll">Restore active notes</button></div>
+</dialog>
+<button id="notice" hidden></button>
 <div id="toast" role="status" hidden>Note deleted<button id="undo">Undo</button></div>
 <script>
 const $ = selector => document.querySelector(selector)
@@ -143,26 +166,398 @@ Before heading home, pick up tea for Sam and a new notebook for the next trip.`]
 ]
 const query=$('#query'), title=$('#title'), body=$('#body'), list=$('#list')
 const prefix='plain-notes.v1.'
-let notes=[], current, deleted, timer, available=true
-try {
- if(localStorage[prefix+'started']){
-  notes=Object.keys(localStorage).filter(k=>k.startsWith(prefix+'note.')).map(k=>JSON.parse(localStorage[k]))
- } else {
-  notes=samples.map(([title,body],i)=>({title,body,id:String(i),pinned:i<2,edited:Date.now()-[12,165,233,1440,1750,2940,4320,7200,8500,11000][i]*60000}))
-  notes.forEach(n=>localStorage.setItem(prefix+'note.'+n.id,JSON.stringify(n)))
-  localStorage.setItem(prefix+'started','1')
+let db, notes=[], current, deleted, timer
+const unsaved=new Map()
+const recoveryKey=prefix+'recovery.'
+
+// Only the authenticated Worker enables sync. The standalone file stays local.
+const hosted=document.documentElement.hasAttribute('data-sync')
+const cloud=$('#cloud')
+let syncing=false, syncTimer, retryDelay=2000, rerun=false
+function scheduleSync(delay=500){
+ if(!hosted)return
+ clearTimeout(syncTimer)
+ if(!navigator.onLine){cloud.textContent='Offline';return}
+ if(syncing){rerun=true;return}
+ cloud.textContent='Sync pending'
+ syncTimer=setTimeout(sync,delay)
+}
+async function requestNotes(note){
+ const response=await fetch('/api/notes'+(note?'/'+encodeURIComponent(note.id):''),{
+  method:note?'PUT':'GET',cache:'no-store',redirect:'manual',
+  signal:AbortSignal.timeout(15000),
+  headers:{'Content-Type':'application/json'},body:JSON.stringify(note)
+ })
+ if(response.type==='opaqueredirect'||[401,403].includes(response.status))
+  throw Error('Sign in again')
+ if(!response.ok)throw Error(response.status===413?'Note too large':'Sync failed')
+ return response.json()
+}
+
+function transactionDone(tx){
+ return new Promise((resolve,reject)=>{
+  tx.oncomplete=resolve
+  tx.onabort=()=>reject(tx.error)
+ })
+}
+function notifyConflict(message){
+ $('#notice').textContent=message+' · Dismiss'
+ $('#notice').hidden=false
+}
+$('#notice').onclick=()=>$('#notice').hidden=true
+function conflictCopy(n){
+ return {...n,id:crypto.randomUUID(),title:(n.title||'Untitled')+' (conflict copy)',
+  created:Date.now(),edited:Date.now(),version:1}
+}
+function sameContent(a,b){
+ return a && b && ['title','body','pinned','edited','deletedAt'].every(k=>a[k]===b[k])
+}
+
+// Keep the cloud revision independent of the editor's local revision.
+// Remember each attempted upload so a lost response can be recognized on retry.
+async function reconcile(remote){
+ const tx=db.transaction(['notes','outbox','sync'],'readwrite')
+ const done=transactionDone(tx)
+ const store=tx.objectStore('notes'), queue=tx.objectStore('outbox'), bases=tx.objectStore('sync')
+ const all=store.getAll(), dirty=queue.getAllKeys(), metadata=bases.getAll()
+ const uploads=[]
+ let conflict=''
+ metadata.onsuccess=()=>{
+  const local=new Map(all.result.map(n=>[n.id,n]))
+  const queued=new Set(dirty.result)
+  const state=new Map(metadata.result.map(s=>[s.id,s]))
+  function stage(n,version){
+   const upload={...n,version}
+   uploads.push(upload)
+   bases.put({id:n.id,version,attempt:upload})
+  }
+  for(const r of remote){
+   const id=r.id, n=local.get(id), base=state.get(id)
+   const version=base?.version??0
+   if(r.version<=version)continue
+   if(pending?.id===id||unsaved.has(id)){queued.delete(id);continue}
+   if(queued.delete(id)){
+    const sample=version===0 && n.version===1 && samples[id]?.[0]===n.title && samples[id]?.[1]===n.body
+    if(sameContent(n,r)){
+     queue.delete(id)
+     bases.put({id,version:r.version})
+     continue
+    }
+    if(r.version===version+1 && sameContent(base?.attempt,r)){
+     stage(n,r.version)
+     continue
+    }
+    if(!sample && n.deletedAt===null){
+     const copy=conflictCopy(n)
+     write(tx,copy)
+     stage(copy,0)
+     conflict='Local edits saved as a conflict copy'
+    }else if(n.deletedAt!==null && r.deletedAt===null){
+     conflict='Kept a cloud edit that conflicted with a deletion'
+    }
+    queue.delete(id)
+   }
+   store.put({...r,version:(n?.version??0)+1})
+   bases.put({id,version:r.version})
+  }
+  for(const id of queued){
+   if(!unsaved.has(id)&&pending?.id!==id)stage(local.get(id),state.get(id)?.version??0)
+  }
  }
-} catch {available=false}
+ await done
+ if(conflict)notifyConflict(conflict)
+ await refreshNotes()
+ return uploads
+}
+
+async function refreshNotes(){
+ const tx=db.transaction('notes'), all=tx.objectStore('notes').getAll()
+ await transactionDone(tx)
+ const live=new Map(notes.map(n=>[n.id,n]))
+ const next=[]
+ for(const n of all.result){
+  const existing=live.get(n.id)
+  if(unsaved.has(n.id)||pending?.id===n.id)continue
+  live.delete(n.id)
+  if(deleted?.id===n.id && deleted.version!==n.version)$('#toast').hidden=true
+  if(n.deletedAt===null)next.push(existing?.version===n.version&&sameContent(existing,n)?existing:n)
+ }
+ notes=next.concat([...live.values()].filter(n=>unsaved.has(n.id)||pending===n))
+ const selected=notes.find(n=>n.id===current?.id)??matches()[0]
+ if(selected!==current)openNote(selected)
+ else render()
+}
+
+async function acknowledge(upload,saved){
+ const tx=db.transaction(['notes','outbox','sync'],'readwrite')
+ const done=transactionDone(tx)
+ const bases=tx.objectStore('sync'), base=bases.get(upload.id)
+ const local=tx.objectStore('notes').get(upload.id)
+ local.onsuccess=()=>{
+  if(!sameContent(base.result?.attempt,upload))return
+  bases.put({id:upload.id,version:saved.version})
+  if(sameContent(local.result,upload))tx.objectStore('outbox').delete(upload.id)
+  else rerun=true
+ }
+ await done
+}
+
+async function sync(){
+ if(syncing||!navigator.onLine)return
+ if(document.hidden&&!rerun&&cloud.textContent==='Synced')return
+ syncing=true
+ rerun=false
+ cloud.textContent='Syncing…'
+ let delay=30000
+ try{
+  await navigator.locks.request('keepnote-sync',async()=>{
+   const {notes:remote}=await requestNotes()
+   const uploads=await reconcile(remote)
+   let failure
+   for(const upload of uploads){
+    try{
+     const saved=await requestNotes(upload)
+     await acknowledge(upload,saved)
+    }catch(error){
+     if(error.message!=='Note too large')throw error
+     failure=error
+    }
+   }
+   if(failure)throw failure
+  })
+  retryDelay=2000
+  cloud.textContent=pending||unsaved.size||rerun?'Sync pending':'Synced'
+  if(rerun)delay=500
+ }catch(error){
+  cloud.textContent=!navigator.onLine?'Offline':
+   ['Sign in again','Note too large'].includes(error.message)?error.message:'Retry sync'
+  delay=retryDelay
+  retryDelay=Math.min(60000,delay*2)
+ }finally{
+  syncing=false
+  clearTimeout(syncTimer)
+  syncTimer=setTimeout(sync,delay)
+ }
+}
+function startSync(){
+ if(!hosted)return
+ cloud.hidden=false
+ $('#openBackups').hidden=false
+ cloud.onclick=()=>{
+  if(cloud.textContent==='Sign in again'){
+   window.open('/','_blank','noopener')
+  }else scheduleSync(0)
+ }
+ for(const event of ['online','offline','focus','pageshow'])window.addEventListener(event,()=>scheduleSync(0))
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleSync(0)})
+ scheduleSync(0)
+}
+
+const backups=$('#backups'), dates=$('#snapshotDate'), choices=$('#snapshotNote')
+const backupStatus=$('#backupStatus'), preview=$('#preview')
+let snapshotNotes=[]
+async function backupRequest(path='',method='GET'){
+ const response=await fetch('/api/backups'+path,{
+  method,headers:{'Content-Type':'application/json'},redirect:'manual',
+  cache:'no-store',signal:AbortSignal.timeout(30000)
+ })
+ if(response.type==='opaqueredirect'||[401,403].includes(response.status))throw Error('Sign in again')
+ if(!response.ok)throw Error('Backup unavailable')
+ return response.json()
+}
+function showPreview(){
+ const n=snapshotNotes[choices.selectedIndex]
+ preview.textContent=n?n.body:''
+ $('#restoreOne').disabled=!n
+ $('#restoreAll').disabled=!snapshotNotes.some(n=>n.deletedAt===null)
+}
+let backupBusy=false
+async function runBackupAction(action){
+ if(backupBusy)return
+ backupBusy=true
+ const controls=backups.querySelectorAll('button:not(#closeBackups),select')
+ for(const control of controls)control.disabled=true
+ backupStatus.textContent='Working…'
+ try{await action()}
+ catch(error){
+  backupStatus.textContent=error.message==='Sign in again'?'Sign in again to access backups.':'Could not finish. Check your connection and try again.'
+ }finally{
+  backupBusy=false
+  for(const control of controls)control.disabled=false
+  showPreview()
+ }
+}
+async function loadSnapshot(){
+ choices.replaceChildren()
+ snapshotNotes=[]
+ preview.textContent=''
+ if(!dates.value){backupStatus.textContent='No backups yet.';return}
+ const data=await backupRequest('/'+dates.value)
+ snapshotNotes=data.notes
+ for(const n of snapshotNotes){
+  const label=(n.deletedAt!==null?'Deleted · ':'')+(n.pinned?'Pinned · ':'')+(n.title||n.body.slice(0,60)||'Untitled')
+  choices.add(new Option(label,n.id))
+ }
+ backupStatus.textContent=snapshotNotes.length+' notes including deletions'
+}
+async function loadBackups(id){
+ dates.replaceChildren()
+ choices.replaceChildren()
+ snapshotNotes=[]
+ preview.textContent=''
+ const {backups:items}=await backupRequest()
+ for(const item of items)dates.add(new Option(new Date(item.created).toLocaleString(),item.id))
+ if(id){
+  dates.value=id
+  if(!dates.value)throw Error('Snapshot missing')
+ }
+ await loadSnapshot()
+}
+async function restore(selected){
+ if(!selected.length||!confirm('Restore '+selected.length+' note(s) as new copies?'))return
+ await runBackupAction(async()=>{
+  const copies=selected.map(n=>({...n,id:crypto.randomUUID(),version:1,deletedAt:null}))
+  const tx=db.transaction(['notes','outbox'],'readwrite',{durability:'strict'})
+  const done=transactionDone(tx)
+  for(const n of copies)write(tx,n)
+  await done
+  query.value=''
+  scheduleSync()
+  await refreshNotes()
+  openNote(notes.find(n=>n.id===copies[0].id),true)
+  backups.close()
+ })
+}
+$('#openBackups').onclick=()=>{
+ flush()
+ backups.showModal()
+ runBackupAction(loadBackups)
+}
+$('#closeBackups').onclick=()=>backups.close()
+$('#backupNow').onclick=()=>runBackupAction(async()=>{
+ if(cloud.textContent!=='Synced'){
+  backupStatus.textContent='Wait for Synced before creating a backup.'
+  scheduleSync(0)
+  return
+ }
+ const {id}=await backupRequest('','POST')
+ await loadBackups(id)
+ backupStatus.textContent='Backup saved and verified.'
+})
+dates.onchange=()=>runBackupAction(loadSnapshot)
+choices.onchange=showPreview
+$('#restoreOne').onclick=()=>restore([snapshotNotes[choices.selectedIndex]])
+$('#restoreAll').onclick=()=>restore(snapshotNotes.filter(n=>n.deletedAt===null))
+
+function initialNotes(){
+ const keys=Object.keys(localStorage).filter(k=>k.startsWith(prefix+'note.'))
+ if(keys.length || localStorage[prefix+'started']){
+  return keys.map(k=>JSON.parse(localStorage[k]))
+ }
+ if(hosted)return []
+ return samples.map(([title,body],i)=>({
+  title,body,id:String(i),pinned:i<2,
+  edited:Date.now()-[12,165,233,1440,1750,2940,4320,7200,8500,11000][i]*60000
+ }))
+}
+
+// One queue entry per note points to its latest local revision, including deletes.
+function write(tx,n){
+ tx.objectStore('notes').put(n)
+ tx.objectStore('outbox').put({id:n.id,version:n.version})
+}
+function load(){
+ return new Promise((resolve,reject)=>{
+  const request=indexedDB.open('keepnote',2)
+  request.onblocked=()=>$('#count').textContent='Close other Keepnote tabs to upgrade'
+  request.onupgradeneeded=event=>{
+   const database=request.result
+   database.createObjectStore('sync',{keyPath:'id'})
+   if(event.oldVersion)return
+   database.createObjectStore('notes',{keyPath:'id'})
+   database.createObjectStore('outbox',{keyPath:'id'})
+   for(const n of initialNotes()){
+    write(request.transaction,{...n,created:n.edited,version:1,deletedAt:null})
+   }
+  }
+  request.onerror=()=>reject(request.error)
+  request.onsuccess=()=>{
+   db=request.result
+   db.onversionchange=()=>db.close()
+   const tx=db.transaction(['notes','outbox'],'readwrite')
+   tx.onabort=()=>reject(tx.error)
+   const all=tx.objectStore('notes').getAll()
+   const recovered=[]
+   all.onsuccess=()=>{
+    const records=new Map(all.result.map(n=>[n.id,n]))
+    for(const key of Object.keys(localStorage).filter(k=>k.startsWith(recoveryKey))){
+     const n=JSON.parse(localStorage[key])
+     if(n.version>(records.get(n.id)?.version??0)){
+      write(tx,n)
+      records.set(n.id,n)
+     }
+     recovered.push(key)
+    }
+    notes=[...records.values()].filter(n=>n.deletedAt===null)
+   }
+   tx.oncomplete=()=>{
+    for(const key of recovered)localStorage.removeItem(key)
+    resolve()
+   }
+  }
+ })
+}
 function status(){
- $('#status').innerHTML=available?icon('check')+'Saved locally':'Storage unavailable · unsaved'
+ const el=$('#status')
+ el.hidden=!current&&!unsaved.size
+ if([...unsaved.values()].some(entry=>entry.failed))el.textContent='Local save failed · unsaved'
+ else if(pending||unsaved.size)el.textContent='Saving…'
+ else el.innerHTML=icon('check')+'Saved locally'
 }
 function persist(n,remove=false){
- try{
-  const key=prefix+'note.'+n.id
-  if(remove)localStorage.removeItem(key)
-  else localStorage.setItem(key,JSON.stringify(n))
- }catch{available=false}
+ n.deletedAt=remove?Date.now():null
+ n.version++
+ const entry={note:{...n},failed:false}
+ unsaved.set(n.id,entry)
+ if(hosted)cloud.textContent=navigator.onLine?'Sync pending':'Offline'
  status()
+ function fail(){
+  entry.failed=true
+  status()
+ }
+ try{
+  let stale=false
+  const tx=db.transaction(['notes','outbox'],'readwrite',{durability:'strict'})
+  tx.onabort=fail
+  tx.oncomplete=()=>{
+   if(unsaved.get(n.id)===entry)unsaved.delete(n.id)
+   status()
+   if(stale){
+    notifyConflict(remove?'Kept a newer edit from another tab':'Local edits saved as a conflict copy')
+    refreshNotes().catch(fail)
+   }
+   scheduleSync()
+   if(entry.key)localStorage.removeItem(entry.key)
+  }
+  const previous=tx.objectStore('notes').get(n.id)
+  previous.onsuccess=()=>{
+   // A pull or a different tab may have changed the record during typing.
+   if((previous.result?.version??0)===entry.note.version-1)write(tx,entry.note)
+   else{
+    stale=true
+    if(!remove)write(tx,conflictCopy(entry.note))
+   }
+  }
+ }catch{fail()}
+}
+// A closing page may be destroyed before IndexedDB commits.
+function leave(){
+ flush()
+ for(const entry of unsaved.values()){
+  entry.key??=recoveryKey+crypto.randomUUID()
+  try{localStorage.setItem(entry.key,JSON.stringify(entry.note))}
+  catch{entry.failed=true;status()}
+ }
 }
 function highlight(el,text,term){
  if(!term){el.textContent=text;return}
@@ -233,19 +628,21 @@ function openNote(n,show=false){
   details()
   resize()
  }
+ status()
  render()
 }
 let saveTimer, pending
 function flush(){
  clearTimeout(saveTimer)
  if(pending){
-  persist(pending)
+  const note=pending
   pending=null
+  persist(note)
   render()
  }
 }
-window.addEventListener('pagehide',flush)
-document.addEventListener('visibilitychange',()=>{if(document.hidden) flush()})
+window.addEventListener('pagehide',leave)
+document.addEventListener('visibilitychange',()=>{if(document.hidden) leave()})
 function edit(){
  current.title=title.value.replace(/[\r\n]/g,' ')
  current.body=body.value
@@ -253,6 +650,7 @@ function edit(){
  details()
  resize()
  pending=current
+ if(hosted)cloud.textContent=navigator.onLine?'Sync pending':'Offline'
  $('#status').textContent='Saving…'
  clearTimeout(saveTimer)
  saveTimer=setTimeout(flush,200)
@@ -261,7 +659,7 @@ title.oninput=body.oninput=edit
 title.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();body.focus();body.setSelectionRange(0,0)}}
 $('#new').onclick=$('#add').onclick=()=>{
  query.value=''
- const n={id:String(Date.now()),title:'',body:'',edited:Date.now(),pinned:false}
+ const n={id:crypto.randomUUID(),created:Date.now(),version:0,title:'',body:'',edited:Date.now(),pinned:false}
  notes.unshift(n)
  persist(n)
  openNote(n,true)
@@ -307,6 +705,7 @@ $('#theme').onclick=()=>{
 $('#toggle').onclick=()=>{document.body.classList.toggle('focus');resize()}
 $('#back').onclick=()=>{flush();document.body.classList.remove('editing')}
 document.onkeydown=e=>{
+ if(backups.open)return
  if(e.key==='Escape'){
   flush()
   if(query.value){query.value='';query.oninput()}
@@ -320,6 +719,16 @@ document.onkeydown=e=>{
  }
 }
 window.onresize=resize
-openNote(matches()[0])
+document.body.inert=true
+$('#count').textContent='Loading notes…'
+load().then(()=>{
+ openNote(matches()[0])
+ document.body.inert=false
+ startSync()
+}).catch(error=>{
+ console.error(error)
+ $('#count').textContent='Could not load notes. Check browser storage and reload.'
+ $('#status').textContent='Storage unavailable'
+})
 </script>
 </html>

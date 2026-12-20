@@ -1,0 +1,23 @@
+name = "keepnote"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "notes.example.com", custom_domain = true }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "keepnote"
+database_id = "REPLACE_WITH_DATABASE_ID"
+
+[vars]
+ACCESS_TEAM = ""
+ACCESS_AUD = ""
+# Set OWNER_EMAIL using wrangler secret put OWNER_EMAIL
+
+[[r2_buckets]]
+binding = "BACKUPS"
+bucket_name = "keepnote-backups"
+
+[triggers]
+crons = ["0 3 * * *"]

@@ -2,13 +2,28 @@
 
 Keepnote is a private, single-user alternative to Google Keep for writing and finding plain-text notes. It uses a minimal, Apple Notes-style list and editor. The goal is to keep typing, saving and searching responsive even when the network is slow or unavailable.
 
-**Current status** — The interactive prototype runs entirely in the browser. Cloud sync, authentication and backups are still planned.
+**Current status** — The editor saves locally. A Cloudflare Worker serves the app and a private D1 API behind Access. The hosted app syncs in the background. A scheduled Worker saves daily snapshots in private R2 storage.
 
 ## Run the prototype
 
 Open [index.html](index.html) in a browser. No installation, build step or Cloudflare account is required. The first launch includes sample notes.
 
-**Use sample data while testing.** The prototype saves edits in the current browser’s `localStorage`. Clearing browser data, switching browsers or moving the HTML file may make notes unavailable. “Saved locally” only confirms a browser save. There is no remote copy yet.
+**Use sample data while testing.** The prototype saves edits in the current browser’s IndexedDB. Clearing browser data, switching browsers or moving the HTML file may make notes unavailable. “Saved locally” only confirms a browser save. The standalone file never syncs.
+
+## Local storage
+
+On first use, Keepnote imports notes from the original browser’s `localStorage` into the `keepnote` IndexedDB database. Open the same file in the same browser profile for migration. Existing IDs and edit times are preserved. Imported notes use their last edit time as their creation time. The old data stays untouched and becomes stale after migration.
+
+Each save updates the `notes` and `outbox` stores in one transaction. The outbox holds the latest pending version per note, including imported and sample notes. Deletes set `deletedAt` and retain the text so other devices can receive the deletion. Undo clears that timestamp. The hosted app removes each outbox entry after confirming that revision in D1.
+
+When the page is hidden or closed, Keepnote also tries to save unfinished writes in `localStorage` for recovery on the next launch. Wait for “Saved locally” before closing. Use one tab per device for the most predictable editing experience.
+
+### Local persistence smoke test
+
+1. Open the HTML file offline. Create a note, type a distinctive phrase, and switch notes immediately. Search for the phrase and pin the result.
+2. Delete the note and undo. Reload immediately after another edit. Check the text and pin state.
+3. Delete a different note and restart the browser offline. Verify the deleted note stays hidden and the edited note is still searchable.
+4. In browser developer tools, inspect IndexedDB. Check that each outbox entry matches its note’s ID and version, including the deleted record with a non-null deletion timestamp.
 
 ## Features and requirements
 
@@ -36,7 +51,49 @@ Search must find a **case-insensitive, literal substring** anywhere in the title
 
 Keep the code small and readable with standard HTML, CSS and JavaScript. The app is for one person. Shared workspaces, collaboration, tags, reminders, checklists, rich text and migration from Google Keep are outside the current scope. The primary view is a list. A card grid is unnecessary.
 
-## Planned local-first architecture
+## Worker and D1
+
+The Worker bundles the same HTML file and authenticates every route. The standalone file remains available for local testing. A hosted origin has its own IndexedDB database and cannot import the file origin’s notes automatically. Existing notes on the hosted origin are queued for upload on the first launch after upgrading. New hosted profiles start empty and pull the cloud collection.
+
+### Background sync
+
+The editor opens from IndexedDB first. The hosted app checks D1 on launch, after local commits, on reconnect, when returning to the tab and about every 30 seconds while visible. Each pass fetches the full collection including deletions. Searches stay local. The current design is intended for a small personal collection.
+
+Check the sidebar footer for cloud status. Click it to retry or choose **Sign in again** to renew an expired session in a new tab. Return to the editor to resume sync. An open tab works offline. Loading the hosted app from scratch still needs a connection.
+
+- The local `sync` store tracks each last known server version and attempted upload. A lost response can be matched on retry. Acknowledging an older upload leaves newer edits queued.
+- If two devices edit a note independently, the cloud version keeps its ID. Local edits become a new note marked **(conflict copy)**. Review both and delete the unwanted copy. Untouched duplicate sample notes from old profiles defer to the cloud.
+- If a cloud deletion conflicts with a local edit, the original stays deleted and the edit becomes a copy. A stale local deletion leaves the newer cloud edit intact.
+- Sync propagates deletions. Use Backups to recover an earlier version.
+
+### Backups and recovery
+
+The Worker takes a full snapshot of D1 daily at **03:00 UTC**. The hosted sidebar’s **Backups** dialog lists snapshots in local time. Wait for **Synced** and choose **Back up now** to save and verify a manual snapshot. Offline changes still queued on another device are excluded.
+
+1. Choose a snapshot and preview the note. Deleted records are labeled and can be recovered individually.
+2. Choose **Restore copy** for one note or **Restore active notes** for all notes that were active at that time. Confirm the number of copies.
+3. Each copy gets a new ID and keeps its text, pin state and timestamps. Existing notes stay intact. Wait for **Synced** before checking another device. Repeating a restore creates duplicates.
+
+The private bucket holds dated JSON objects under `snapshots/` with a format identifier, UTC creation time and all note records including tombstones. The Worker checks the stored SHA-256 checksum before serving a snapshot. All backup routes require owner authentication. There is no public bucket URL or app deletion route. No expiration rule is configured, so storage grows over time and deleted text remains recoverable. Check the latest timestamp in Backups and Worker scheduled invocation logs periodically. This is a small-collection design that reads a complete snapshot into memory.
+
+### Verify locally
+
+Use Node.js 24 or newer and npm. Run `npm ci`, then `npm test`. The tests sign temporary tokens, mock the Access public key endpoint and exercise the migration and API against isolated local D1. Set `CHROME_PATH` to your Chrome executable when running `npm test` to include browser sync tests. These use isolated profiles and intercepted requests routed through the API handler and local D1 and R2, including individual and bulk recovery. Run `npx wrangler deploy --dry-run --config wrangler.example.toml` to check the bundle. No account is needed for these checks.
+
+### Configure a deployment
+
+1. Run `npx wrangler login` and `npx wrangler d1 create keepnote`. Copy `wrangler.example.toml` to the Git-ignored `wrangler.toml`. Enable R2, run `npx wrangler r2 bucket create keepnote-backups` and keep the bucket private. Set the database ID and a dedicated hostname in your Cloudflare zone.
+2. In Cloudflare Zero Trust, create a self-hosted Access application covering the entire hostname, including the API. Allow only your email address. Set `ACCESS_TEAM` to the team slug before `.cloudflareaccess.com` and `ACCESS_AUD` to the application audience tag. See [Cloudflare Access token validation](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/).
+3. Run `npx wrangler d1 migrations apply keepnote --remote`, then `npx wrangler deploy`. Run `npx wrangler secret put OWNER_EMAIL` and enter the same allowed email. The Worker rejects requests until all three settings are present. Preview and workers.dev URLs are disabled.
+4. Verify that signed-out visitors cannot read the app or API. Sign in as the owner and open `/api/notes` to verify the database connection. A new database returns an empty notes array. Access protects network requests. Anyone with access to the browser profile may still read local data.
+
+### API contract
+
+- `GET /api/notes` returns a JSON object with a `notes` array including deleted records.
+- `PUT /api/notes/{id}` accepts JSON containing `id`, `title`, `body`, `pinned`, `created`, `edited`, `deletedAt` and `version`. Use milliseconds since epoch and a null deletion time for active notes. Send the full note with a deletion time to delete it. The combined title and body limit is 1,000,000 UTF-8 bytes.
+- Send version 0 to create or the last observed **server version** to update. A successful write returns the stored note with its new version. A stale write returns HTTP 409. The next sync fetches the cloud revision before retrying.
+
+## Local-first architecture
 
 The browser should accept edits immediately, save them on the device and synchronize them in the background. Opening, editing and searching locally available notes must never wait for Cloudflare.
 
@@ -56,11 +113,11 @@ One Cloudflare Worker
 
 | Component | Responsibility |
 | --- | --- |
-| Browser | Render the list and editor, search the local collection and keep pending changes across reloads. IndexedDB is the proposed replacement for prototype storage. |
+| Browser | Render the list and editor, search the local collection and keep pending changes across reloads. IndexedDB stores notes and pending revisions. |
 | Cloudflare Worker | Serve the frontend and handle authenticated reads and writes in one deployment. Run scheduled backups in the same Worker. |
 | D1 | Store the synchronized copy of each note. Local search covers the primary use case. Any future D1 full-text search must preserve partial-word matches such as `yot` in `Kyoto`. |
-| R2 | Keep dated snapshots in a private bucket. The proposed format is JSON containing note text and metadata so restoration can rebuild any search index. |
-| Access control | Restrict both the deployed app and API to the owner. The proposed approach is Cloudflare Access with an email allowlist and token validation in the Worker. |
+| R2 | Keep dated snapshots in a private bucket. The format is JSON containing note text and metadata so restoration can rebuild any search index. |
+| Access control | Restrict both the deployed app and API to the owner. Cloudflare Access checks an email allowlist. The Worker verifies the signed token, issuer, audience, expiration and owner email. |
 
 ### Sync and recovery requirements
 
@@ -73,9 +130,8 @@ The proposed note record includes a stable ID, optional title, body, pin state, 
 
 ### Decisions still open
 
-- How to present conflicting edits when two devices change the same note offline.
 - Whether to cache the app itself for a cold start without a network connection.
-- Backup frequency, retention and whether to add a longer-lived trash view beyond the prototype’s undo window.
+- Whether to expire old snapshots and add a longer-lived trash view.
 
 ## Before using real notes
 

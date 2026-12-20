@@ -1,0 +1,13 @@
+{
+  "dependencies": {
+    "jose": "^6.3.1"
+  },
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1",
+    "wrangler": "^4.176.0"
+  }
+}
