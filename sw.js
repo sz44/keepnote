@@ -20,33 +20,38 @@ self.addEventListener('activate', event => {
     for (const key of await caches.keys()) {
       if (key.startsWith('keepnote-shell-') && key !== cacheName) await caches.delete(key)
     }
+    // Start the Access check in parallel with service worker startup.
+    if (self.registration.navigationPreload) await self.registration.navigationPreload.enable()
     await self.clients.claim()
   })())
 })
 
-async function load(request, key) {
-  const cache = await caches.open(cacheName)
+async function load(event, request, key) {
   let response
   try {
-    response = await fetch(request)
+    const preload = request.mode === 'navigate' && await event.preloadResponse
+    response = preload || await fetch(request)
   } catch (error) {
-    const cached = await cache.match(key)
+    const cached = await caches.match(key, {cacheName})
     if (cached) return cached
     throw error
   }
   if (response.ok && response.headers.get('X-Keepnote') === 'shell') {
-    try { await cache.put(key, response.clone()) } catch { /* Storage may be full. */ }
+    const copy = response.clone()
+    event.waitUntil(caches.open(cacheName).then(cache => cache.put(key, copy)).catch(() => {
+      // Storage may be full. Keep serving the live response.
+    }))
   }
   return response
 }
 
 // Android delivers a POST. Render an unsaved preview locally without putting
 // shared text into URLs, server logs, or the offline shell cache.
-async function receiveShare(request) {
-  const form = await request.formData()
+async function receiveShare(event) {
+  const form = await event.request.formData()
   const fields = ['title','text','url'].map(k => String(form.get(k) || ''))
   const encoded = encodeURIComponent(JSON.stringify(fields))
-  const shell = await load(new Request(new URL('/', self.location.origin), {
+  const shell = await load(event, new Request(new URL('/', self.location.origin), {
     credentials:'include', redirect:'manual', cache:'no-store'
   }), '/')
   if (!shell.ok || shell.headers.get('X-Keepnote') !== 'shell')
@@ -64,10 +69,10 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
   if (request.mode === 'navigate' && request.method === 'POST' && url.pathname === '/share') {
-    event.respondWith(receiveShare(request))
+    event.respondWith(receiveShare(event))
     return
   }
   if (request.method !== 'GET' || url.search) return
   const key = url.pathname === '/index.html' ? '/' : url.pathname
-  if (assets.includes(key)) event.respondWith(load(request,key))
+  if (assets.includes(key)) event.respondWith(load(event,request,key))
 })
