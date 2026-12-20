@@ -42,7 +42,7 @@ When the page is hidden or closed, Keepnote also tries to save unfinished writes
 
 | Area | Prototype behavior |
 | --- | --- |
-| Writing | Create, read, edit and delete plain-text notes. Titles are optional. Press Enter in the title to move to the body. |
+| Writing | Create, read, edit and delete plain-text notes. New notes focus the body. An empty title uses up to 50 characters from the first nonblank line. Type a custom title to override it, or clear the title to resume automatic naming. Press Enter in the title to move to the body. |
 | Autosave | Save locally after a 200 ms pause in typing. Flush pending edits when switching notes or leaving the page. |
 | List | Show the title, a text preview and the last edit time or date. Group pinned notes first and sort each group by most recently edited. |
 | Pinning | Pin or unpin the open note from the toolbar. Pinned notes stay visible in matching search results. |

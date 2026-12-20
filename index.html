@@ -75,8 +75,10 @@ main{flex:1}
 #remove:hover{color:#e24b50}
 article{width:min(100% - 88px,720px);margin:clamp(22px,5vh,72px) auto 0;display:flex;flex-direction:column;min-height:0;flex:1}
 textarea{resize:none;outline:none;width:100%;display:block}
-#title{font: bold clamp(32px,3vw,43px)/1.2 Georgia,serif;letter-spacing:-1.2px;max-height:25vh;max-height:calc((100dvh - var(--keyboard)) / 4);flex:none}
-#meta{font-size:13px;color:var(--dim);margin:13px 0 30px}
+#title{font:600 18px/1.4 system-ui,sans-serif;min-width:0;flex:none;padding:4px 0;text-overflow:ellipsis;outline:none}
+#title:focus{box-shadow:0 1px var(--blue)}
+#title::placeholder{font-weight:400}
+#meta{font-size:12px;color:var(--dim);margin:2px 0 16px}
 #body{font:17px/1.75 "Segoe UI",system-ui,sans-serif;flex:1;color:var(--body);padding-bottom:60px;scrollbar-width:thin}
 #empty,#noresults{text-align:center;margin:auto;color:var(--dim)}
 #noresults{padding:60px 0}
@@ -97,7 +99,7 @@ footer{padding:5px 10px;gap:4px}
 #toast{bottom:calc(16px + var(--bottom))}
 article{width:calc(100% - 44px);margin-top:15px}
 #body{font-size:16px}
-#meta{margin:10px 0 20px}
+#title{font-size:16px}
 #query{font-size:16px}
 }
 #openBackups,#backups button{color:var(--blue);padding:6px;border-radius:6px}
@@ -149,7 +151,7 @@ dialog::backdrop{background:#10172a60}
 <button class="icon" id="remove" title="Delete note" data-icon="trash"></button>
 </div>
 <article>
-<textarea id="title" rows="1" placeholder="Untitled" aria-label="Note title"></textarea>
+<input id="title" placeholder="Title (optional)" aria-label="Note title (optional)" autocomplete="off" enterkeyhint="next">
 <div id="meta"></div>
 <textarea id="body" placeholder="Start writing…" aria-label="Note text"></textarea>
 </article>
@@ -262,8 +264,23 @@ function notifyConflict(message){
  $('#notice').hidden=false
 }
 $('#notice').onclick=()=>$('#notice').hidden=true
+// Keep the saved title empty so automatic headings follow edits on every device.
+const titleLimit=50
+const graphemes=Intl.Segmenter?new Intl.Segmenter():null
+function noteTitle(n){
+ const manual=n.title.trim()
+ if(manual)return manual
+ const first=n.body.trimStart().split(/[\r\n]/,1)[0].trimEnd()
+ if(first.length<=titleLimit)return first
+ let text='',count=0
+ for(const part of graphemes?graphemes.segment(first):first){
+  if(count++===titleLimit)break
+  text+=graphemes?part.segment:part
+ }
+ return text.trimEnd()
+}
 function conflictCopy(n){
- return {...n,id:crypto.randomUUID(),title:(n.title||'Untitled')+' (conflict copy)',
+ return {...n,id:crypto.randomUUID(),title:(noteTitle(n)||'Untitled')+' (conflict copy)',
   created:Date.now(),edited:Date.now(),version:1}
 }
 function sameContent(a,b){
@@ -506,7 +523,7 @@ async function loadSnapshot(){
  const data=await backupRequest('/'+dates.value)
  snapshotNotes=data.notes
  for(const n of snapshotNotes){
-  const label=(n.deletedAt!==null?'Deleted · ':'')+(n.pinned?'Pinned · ':'')+(n.title||n.body.slice(0,60)||'Untitled')
+  const label=(n.deletedAt!==null?'Deleted · ':'')+(n.pinned?'Pinned · ':'')+(noteTitle(n)||'Untitled')
   choices.add(new Option(label,n.id))
  }
  backupStatus.textContent=snapshotNotes.length+' notes including deletions'
@@ -714,11 +731,15 @@ function render(){
   row.className='row'
   row.setAttribute('aria-current',n===current)
   row.innerHTML='<span class="line"><strong></strong><time></time></span><span class="preview"></span>'
-  highlight(row.querySelector('strong'),n.title.trim()||'Untitled',term)
+  const heading=noteTitle(n)
+  highlight(row.querySelector('strong'),heading||'Untitled',term)
   const date=new Date(n.edited)
   row.querySelector('time').textContent=(date.toDateString()===today?timeFormat:dateFormat).format(date)
-  const pos=n.body.toLowerCase().indexOf(term.toLowerCase())
-  const snippet=pos>15?'…'+n.body.slice(pos-12):n.body.trim()
+  const rest=n.title.trim()?n.body:n.body.trimStart().slice(heading.length)
+  const pos=term?n.body.toLowerCase().indexOf(term.toLowerCase()):-1
+  const snippet=pos>=0&&!heading.toLowerCase().includes(term.toLowerCase())
+   ?(pos>15?'…'+n.body.slice(pos-12):n.body.trimStart())
+   :rest.trimStart()
   highlight(row.lastChild,snippet.slice(0,150)||'No additional text',term)
   row.note=n
   row.onclick=()=>{if(!actions.open)openNote(n,true)}
@@ -727,9 +748,8 @@ function render(){
  if(!found.length)list.innerHTML='<p id="noresults">'+(term?'No matching notes':'No notes yet')+'</p>'
  $('#count').textContent=found.length+(term?' result':' note')+(found.length===1?'':'s')
 }
-function resize(){
- title.style.height='auto'
- title.style.height=title.scrollHeight+'px'
+function updateTitleHint(){
+ title.placeholder=current.title.trim()?'Title (optional)':noteTitle(current)||'Title (optional)'
 }
 function details(){
  $('#meta').textContent=new Date(current.edited).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'})
@@ -746,7 +766,7 @@ function quickActions(n){
  if(!notes.includes(n)||actions.open)return
  actions.returnValue=''
  actionNote=n
- $('#actionTitle').textContent=n.title.trim()||n.body.trim().slice(0,80)||'Untitled'
+ $('#actionTitle').textContent=noteTitle(n)||'Untitled'
  $('#actionPin').textContent=n.pinned?'Unpin':'Pin'
  actions.showModal()
 }
@@ -857,7 +877,6 @@ window.addEventListener('popstate',navigate)
 mobile.onchange=()=>{
  if(mobile.matches)document.body.classList.remove('focus')
  render()
- resize()
 }
 function openNote(n,show=false){
  flush()
@@ -867,11 +886,11 @@ function openNote(n,show=false){
  $('#empty').hidden=!!n
  $('#empty').textContent=query.value?'No matching notes':'Create a note to start writing'
  if(n){
-  title.value=n.title
+  title.value=n.title.trim()?n.title:''
+  updateTitleHint()
   body.value=n.body
   body.scrollTop=0
   details()
-  resize()
  }
  status()
  render()
@@ -890,8 +909,9 @@ function flush(){
 window.addEventListener('pagehide',leave)
 document.addEventListener('visibilitychange',()=>{if(document.hidden) leave()})
 function edit(){
- current.title=title.value.replace(/[\r\n]/g,' ')
+ current.title=title.value.trim()?title.value:''
  current.body=body.value
+ updateTitleHint()
  if(current.version===0&&!current.title.trim()&&!current.body.trim()){
   if(pending){
    pending=null
@@ -899,18 +919,17 @@ function edit(){
    scheduleSync()
   }
   status()
-  resize()
   return
  }
  current.edited=Date.now()
  details()
- resize()
  pending=current
  if(hosted)cloud.textContent=navigator.onLine?'Sync pending':'Offline'
  $('#status').textContent='Saving…'
  clearTimeout(saveTimer)
  saveTimer=setTimeout(flush,200)
 }
+title.onblur=()=>{if(!title.value.trim())title.value=''}
 title.oninput=body.oninput=edit
 title.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();body.focus();body.setSelectionRange(0,0)}}
 $('#new').onclick=$('#add').onclick=()=>createNote()
@@ -923,7 +942,7 @@ function createNote(heading='',text=''){
  }
  openNote(n,true)
  list.querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'})
- title.focus({preventScroll:true})
+ body.focus({preventScroll:true})
 }
 $('#pin').onclick=()=>togglePin(current)
 function togglePin(n){
@@ -980,7 +999,7 @@ window.addEventListener('storage',event=>{
  document.documentElement.classList.toggle('dark',event.newValue==='dark')
  updateThemeButton()
 })
-$('#toggle').onclick=()=>{document.body.classList.toggle('focus');resize()}
+$('#toggle').onclick=()=>{document.body.classList.toggle('focus')}
 $('#back').onclick=showList
 document.onkeydown=e=>{
  if(actions.open||backups.open||$('#shareDialog').open)return
@@ -1018,7 +1037,6 @@ function receiveShare(){
  }
  dialog.showModal()
 }
-window.onresize=resize
 document.body.inert=true
 $('#count').textContent='Loading notes…'
 load().then(()=>{
