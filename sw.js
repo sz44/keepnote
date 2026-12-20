@@ -72,7 +72,8 @@ self.addEventListener('fetch', event => {
     event.respondWith(receiveShare(event))
     return
   }
-  if (request.method !== 'GET' || url.search) return
+  const shortcut = url.pathname === '/' && ['?action=search','?action=new'].includes(url.search)
+  if (request.method !== 'GET' || (url.search && !shortcut)) return
   const key = url.pathname === '/index.html' ? '/' : url.pathname
   if (assets.includes(key)) event.respondWith(load(event,request,key))
 })

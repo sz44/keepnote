@@ -112,6 +112,17 @@ dialog::backdrop{background:#10172a60}
 #sharedContent{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45dvh;overflow:auto;font:inherit}
 #shareDialog button{color:var(--blue);padding:12px}
 #shareDialog form{display:flex;justify-content:flex-end;gap:12px}
+#pull{color:var(--blue);text-align:center;font-size:13px;padding-top:12px}
+#actions form{display:grid;gap:5px;margin-top:14px}
+#actions button{padding:13px;border-radius:10px;background:var(--side);color:var(--blue)}
+#actions button[value=delete]{color:#e24b50}
+@media(max-width:720px){
+ #list{overscroll-behavior-y:contain;overflow-x:hidden}
+ .row{user-select:none;background:var(--side);position:relative}
+ .row.swiping::after{content:"Delete";position:absolute;left:100%;top:0;height:100%;width:100%;display:flex;align-items:center;padding-left:24px;background:#924049;color:white;border-radius:11px;font-weight:600}
+ .row.ready::after{background:#c6313a;content:"Release to delete"}
+ #actions{margin:auto auto max(12px,var(--bottom));border-radius:20px}
+}
 </style>
 <aside>
 <header>
@@ -124,6 +135,7 @@ dialog::backdrop{background:#10172a60}
 <button class="icon" id="new" title="New note" data-icon="compose"></button>
 </header>
 <label class="search"><span style="display:flex" data-icon="search"></span><input id="query" type="search" aria-label="Search notes" placeholder="Search notes" autocomplete="off"><kbd>/</kbd></label>
+<div id="pull" hidden></div>
 <nav id="list" aria-label="Notes"></nav>
 <footer><span id="count"></span><button id="cloud" hidden aria-live="polite" title="Sync notes"></button><button hidden id="openBackups">Backups</button><button class="icon" id="theme" title="Dark mode" data-icon="moon"></button></footer>
 </aside>
@@ -143,6 +155,15 @@ dialog::backdrop{background:#10172a60}
 </article>
 <p id="empty" hidden></p>
 </main>
+<dialog id="actions" aria-labelledby="actionTitle">
+ <strong id="actionTitle"></strong>
+ <form method="dialog">
+  <button value="open">Open</button>
+  <button id="actionPin" value="pin">Pin</button>
+  <button value="delete">Delete</button>
+  <button value="cancel">Cancel</button>
+ </form>
+</dialog>
 <dialog id="shareDialog" aria-labelledby="shareHeading">
  <strong id="shareHeading">Save to Keepnote?</strong>
  <pre id="sharedContent"></pre>
@@ -310,15 +331,22 @@ async function refreshNotes(){
  const tx=db.transaction('notes'), all=tx.objectStore('notes').getAll()
  await transactionDone(tx)
  const live=new Map(notes.map(n=>[n.id,n]))
+ let changed=false
  const next=[]
  for(const n of all.result){
   const existing=live.get(n.id)
   if(unsaved.has(n.id)||pending?.id===n.id)continue
   live.delete(n.id)
   if(deleted?.id===n.id && deleted.version!==n.version)$('#toast').hidden=true
-  if(n.deletedAt===null)next.push(existing?.version===n.version&&sameContent(existing,n)?existing:n)
+  if(n.deletedAt===null){
+   if(existing?.version===n.version&&sameContent(existing,n))next.push(existing)
+   else{next.push(n);changed=true}
+  }
  }
- notes=next.concat([...live.values()].filter(n=>unsaved.has(n.id)||pending===n))
+ for(const n of live.values())if(unsaved.has(n.id)||pending===n)next.push(n)
+ if(!changed&&next.length===notes.length)return
+ notes=next
+ if(current?.version===0){render();return}
  const selected=notes.find(n=>n.id===current?.id)??matches()[0]
  if(current&&!notes.some(n=>n.id===current.id)&&history.state?.view==='editor')showList()
  if(selected!==current)openNote(selected)
@@ -521,19 +549,25 @@ function load(){
   request.onsuccess=()=>{
    db=request.result
    db.onversionchange=()=>db.close()
-   const tx=db.transaction(['notes','outbox'],'readwrite')
+   // Normal launches only need a read. Reserve a write transaction for recovery.
+   const recovered=Object.keys(localStorage).filter(k=>k.startsWith(recoveryKey))
+   const tx=recovered.length?db.transaction(['notes','outbox'],'readwrite'):db.transaction('notes')
    tx.onabort=()=>reject(tx.error)
    const all=tx.objectStore('notes').getAll()
-   const recovered=[]
    all.onsuccess=()=>{
+    if(!recovered.length){
+     notes=all.result.filter(n=>n.deletedAt===null)
+     return
+    }
     const records=new Map(all.result.map(n=>[n.id,n]))
-    for(const key of Object.keys(localStorage).filter(k=>k.startsWith(recoveryKey))){
-     const n=JSON.parse(localStorage[key])
+    for(const key of recovered){
+     const value=localStorage.getItem(key)
+     if(!value)continue
+     const n=JSON.parse(value)
      if(n.version>(records.get(n.id)?.version??0)){
       write(tx,n)
       records.set(n.id,n)
      }
-     recovered.push(key)
     }
     notes=[...records.values()].filter(n=>n.deletedAt===null)
    }
@@ -549,6 +583,7 @@ function status(){
  el.hidden=!current&&!unsaved.size
  if([...unsaved.values()].some(entry=>entry.failed))el.textContent='Local save failed · unsaved'
  else if(pending||unsaved.size)el.textContent='Saving…'
+ else if(current?.version===0)el.textContent='New note'
  else el.innerHTML=icon('check')+'Saved locally'
 }
 function persist(n,remove=false){
@@ -613,7 +648,11 @@ function matches(){
  return notes.filter(n=>!q||n.title.toLowerCase().includes(q)||n.body.toLowerCase().includes(q))
  .sort((a,b)=>b.pinned-a.pinned||b.edited-a.edited)
 }
+const timeFormat=new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit'})
+const dateFormat=new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric'})
 function render(){
+ if(mobile.matches&&document.body.classList.contains('editing'))return
+ const today=new Date().toDateString()
  const term=query.value.trim(), found=matches()
  list.replaceChildren()
  let last
@@ -631,11 +670,12 @@ function render(){
   row.innerHTML='<span class="line"><strong></strong><time></time></span><span class="preview"></span>'
   highlight(row.querySelector('strong'),n.title.trim()||'Untitled',term)
   const date=new Date(n.edited)
-  row.querySelector('time').textContent=date.toDateString()===new Date().toDateString()?date.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):date.toLocaleDateString('en-US',{month:'short',day:'numeric'})
+  row.querySelector('time').textContent=(date.toDateString()===today?timeFormat:dateFormat).format(date)
   const pos=n.body.toLowerCase().indexOf(term.toLowerCase())
   const snippet=pos>15?'…'+n.body.slice(pos-12):n.body.trim()
   highlight(row.lastChild,snippet.slice(0,150)||'No additional text',term)
-  row.onclick=()=>openNote(n,true)
+  row.note=n
+  row.onclick=()=>{if(!actions.open)openNote(n,true)}
   list.append(row)
  }
  if(!found.length)list.innerHTML='<p id="noresults">'+(term?'No matching notes':'No notes yet')+'</p>'
@@ -653,6 +693,91 @@ function details(){
 }
 // Each mobile view gets one entry. Typing and sync refreshes never stack entries.
 const mobile=matchMedia('(max-width:720px)')
+// Bind gestures to the original row. Cancel if a sync replaces it mid-gesture.
+const actions=$('#actions'), pull=$('#pull')
+let gesture, actionNote
+function quickActions(n){
+ if(!notes.includes(n)||actions.open)return
+ actions.returnValue=''
+ actionNote=n
+ $('#actionTitle').textContent=n.title.trim()||n.body.trim().slice(0,80)||'Untitled'
+ $('#actionPin').textContent=n.pinned?'Unpin':'Pin'
+ actions.showModal()
+}
+actions.onclose=()=>{
+ const n=actionNote
+ actionNote=null
+ if(!notes.includes(n))return
+ if(actions.returnValue==='pin')togglePin(n)
+ if(actions.returnValue==='delete')deleteNote(n)
+ if(actions.returnValue==='open')openNote(n,true)
+}
+function endGesture(){
+ const g=gesture
+ gesture=null
+ if(!g)return
+ clearTimeout(g.hold)
+ if(g.row){
+  g.row.style.transform=''
+  g.row.classList.remove('swiping','ready')
+ }
+ pull.hidden=true
+ return g
+}
+list.addEventListener('touchstart',e=>{
+ endGesture()
+ if(!mobile.matches||e.touches.length!==1)return
+ const {clientX:x,clientY:y}=e.touches[0]
+ if(x<24||x>innerWidth-24)return // Leave Android edge gestures alone.
+ const row=e.target.closest('.row')
+ const g=gesture={x,y,row,atTop:list.scrollTop<=0}
+ if(row)g.hold=setTimeout(()=>{
+  endGesture()
+  if(row.isConnected)quickActions(row.note)
+ },500)
+},{passive:true})
+list.addEventListener('touchmove',e=>{
+ const g=gesture
+ if(!g)return
+ const dx=g.x-e.touches[0].clientX,dy=e.touches[0].clientY-g.y
+ if(!g.mode){
+  if(Math.max(Math.abs(dx),Math.abs(dy))<10)return
+  clearTimeout(g.hold)
+  if(g.row&&dx>Math.abs(dy)*1.6)g.mode='swipe'
+  else if(hosted&&g.atTop&&dy>Math.abs(dx)*1.5)g.mode='pull'
+  else return endGesture()
+ }
+ if(!e.cancelable)return endGesture()
+ e.preventDefault()
+ if(g.mode==='swipe'){
+  const width=g.row.offsetWidth
+  g.ready=dx>=width*.4
+  g.row.classList.add('swiping')
+  g.row.classList.toggle('ready',g.ready)
+  g.row.style.transform='translateX(-'+Math.min(width*.65,Math.max(0,dx))+'px)'
+ }else{
+  pull.hidden=false
+  g.ready=dy>=80
+  pull.textContent=g.ready?'Release to sync':'Pull to sync'
+ }
+},{passive:false})
+list.addEventListener('touchcancel',endGesture)
+list.addEventListener('touchend',e=>{
+ const g=endGesture()
+ if(!g?.mode)return
+ if(e.cancelable)e.preventDefault()
+ if(!g.ready)return
+ if(g.mode==='pull')scheduleSync(0)
+ else if(g.row.isConnected)deleteNote(g.row.note)
+})
+list.oncontextmenu=e=>{
+ const row=e.target.closest('.row')
+ if(!row||!mobile.matches)return
+ e.preventDefault()
+ endGesture()
+ quickActions(row.note)
+}
+
 function showEditor(n){
  if(!mobile.matches)return
  const state={view:'editor',id:n.id}
@@ -668,6 +793,7 @@ function showList(){
  document.activeElement?.blur()
  document.body.classList.remove('editing','focus')
  if(history.state?.view==='editor')history.back()
+ else render()
 }
 function navigate(){
  flush()
@@ -684,6 +810,7 @@ function navigate(){
 window.addEventListener('popstate',navigate)
 mobile.onchange=()=>{
  if(mobile.matches)document.body.classList.remove('focus')
+ render()
  resize()
 }
 function openNote(n,show=false){
@@ -709,6 +836,7 @@ function flush(){
  if(pending){
   const note=pending
   pending=null
+  if(note.version===0)notes.unshift(note)
   persist(note)
   render()
  }
@@ -718,6 +846,16 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden) leave()})
 function edit(){
  current.title=title.value.replace(/[\r\n]/g,' ')
  current.body=body.value
+ if(current.version===0&&!current.title.trim()&&!current.body.trim()){
+  if(pending){
+   pending=null
+   clearTimeout(saveTimer)
+   scheduleSync()
+  }
+  status()
+  resize()
+  return
+ }
  current.edited=Date.now()
  details()
  resize()
@@ -733,27 +871,32 @@ $('#new').onclick=$('#add').onclick=()=>createNote()
 function createNote(heading='',text=''){
  query.value=''
  const n={id:crypto.randomUUID(),created:Date.now(),version:0,title:heading,body:text,edited:Date.now(),pinned:false}
- notes.unshift(n)
- persist(n)
+ if(heading.trim()||text.trim()){
+  notes.unshift(n)
+  persist(n)
+ }
  openNote(n,true)
- list.querySelector('[aria-current=true]').scrollIntoView({block:'nearest'})
+ list.querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'})
  title.focus({preventScroll:true})
 }
-$('#pin').onclick=()=>{
+$('#pin').onclick=()=>togglePin(current)
+function togglePin(n){
  flush()
- current.pinned=!current.pinned
- persist(current)
- details()
+ n.pinned=!n.pinned
+ if(n.version)persist(n)
+ if(n===current)details()
  render()
- list.querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'})
+ if(!mobile.matches)list.querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'})
 }
-$('#remove').onclick=()=>{
+$('#remove').onclick=()=>deleteNote(current)
+function deleteNote(n){
  flush()
- deleted=current
- notes=notes.filter(n=>n!==deleted)
- persist(deleted,true)
- showList()
- openNote(matches()[0])
+ if(n===current)showList()
+ if(!n.version){openNote(matches()[0]);return}
+ deleted=n
+ notes=notes.filter(item=>item!==n)
+ persist(n,true)
+ openNote(n===current?matches()[0]:current)
  $('#toast').hidden=false
  clearTimeout(timer)
  timer=setTimeout(()=>$('#toast').hidden=true,10000)
@@ -794,7 +937,7 @@ window.addEventListener('storage',event=>{
 $('#toggle').onclick=()=>{document.body.classList.toggle('focus');resize()}
 $('#back').onclick=showList
 document.onkeydown=e=>{
- if(backups.open||$('#shareDialog').open)return
+ if(actions.open||backups.open||$('#shareDialog').open)return
  if(e.key==='Escape'){
   if(mobile.matches&&history.state?.view){history.back();return}
   flush()
@@ -833,9 +976,13 @@ window.onresize=resize
 document.body.inert=true
 $('#count').textContent='Loading notes…'
 load().then(()=>{
- if(history.state?.view)navigate()
- else openNote(matches()[0])
+ const action=hosted&&new URLSearchParams(location.search).get('action')
+ if(action==='search'||action==='new')history.replaceState(null,'','/')
  document.body.inert=false
+ if(action==='new')createNote()
+ else if(history.state?.view)navigate()
+ else openNote(matches()[0])
+ if(action==='search')query.focus()
  startSync()
  if(hosted){
   receiveShare()

@@ -14,6 +14,10 @@ Open [index.html](index.html) in a browser. No installation, build step or Cloud
 
 Open the hosted site in Android Chrome, sign in, and let the first online load complete. In Chrome’s menu choose **Add to Home screen** and **Install** if offered. Launch the Keepnote icon for a standalone window. A plain shortcut may open a browser tab and may not appear in Android’s Share menu.
 
+- Long-press the installed app icon for **Search notes** and **New note** on supported Android launchers. These shortcuts open Keepnote and also work offline after installation.
+- Long-press a note for **Open**, **Pin** or **Unpin**, and **Delete**. Swipe left from inside a row until **Release to delete** appears. Slide back to cancel or use **Undo** within ten seconds of deleting.
+- Pull down from the top of the list and release to sync immediately. The footer shows sync status.
+- Blank new notes stay in memory until you enter text. Leaving an untouched or whitespace-only draft discards it. Clearing a previously saved note keeps the record.
 - On phones, opening a note adds a history entry. Back returns to the list and preserves the search. Back again clears an active search. From the unfiltered list, Back leaves the app. Android may dismiss the keyboard first.
 - On Android installations that support share targets, choose **Share → Keepnote** for text and links. Review the preview and select **Create note** or **Cancel**. Files and images are unsupported.
 - After the first successful service worker installation, closing and reopening the app works offline. The service worker uses the network first and falls back to a cached copy of the interface when the network fails. It only caches the shell, manifest and icons. Online authentication errors are never cached as the app.

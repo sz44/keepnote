@@ -12,6 +12,10 @@
     {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
     {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
   ],
+  "shortcuts": [
+    {"name": "Search notes", "url": "/?action=search"},
+    {"name": "New note", "url": "/?action=new"}
+  ],
   "share_target": {
     "action": "/share",
     "method": "POST",
