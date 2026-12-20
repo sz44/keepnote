@@ -5,6 +5,10 @@
 <title>Keepnote</title>
 <meta name="theme-color" content="#3466e6">
 <script>
+const themeKey='keepnote.theme'
+try{
+ document.documentElement.classList.toggle('dark',localStorage.getItem(themeKey)==='dark')
+}catch{} // Storage may be disabled.
 if(document.documentElement.hasAttribute('data-sync')){
  const manifest=document.createElement('link')
  manifest.rel='manifest'
@@ -765,11 +769,23 @@ query.oninput=()=>{
  openNote(found.includes(current)?current:found[0])
  list.scrollTop=0
 }
-$('#theme').onclick=()=>{
- const dark=document.body.classList.toggle('dark')
+function updateThemeButton(){
+ const dark=document.documentElement.classList.contains('dark')
  $('#theme').innerHTML=icon(dark?'sun':'moon')
  $('#theme').title=dark?'Light mode':'Dark mode'
 }
+updateThemeButton()
+$('#theme').onclick=()=>{
+ const dark=document.documentElement.classList.toggle('dark')
+ updateThemeButton()
+ try{localStorage.setItem(themeKey,dark?'dark':'light')}
+ catch{notifyConflict('Could not save theme preference')}
+}
+window.addEventListener('storage',event=>{
+ if(event.key!==themeKey)return
+ document.documentElement.classList.toggle('dark',event.newValue==='dark')
+ updateThemeButton()
+})
 $('#toggle').onclick=()=>{document.body.classList.toggle('focus');resize()}
 $('#back').onclick=showList
 document.onkeydown=e=>{
