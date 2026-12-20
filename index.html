@@ -5,6 +5,10 @@
 <title>Keepnote</title>
 <meta name="theme-color" content="#1c1e23">
 <script>
+// Keep the full canvas painted during Android's keyboard animation.
+if(navigator.virtualKeyboard && window.top===window){
+ navigator.virtualKeyboard.overlaysContent=true
+}
 const themeKey='keepnote.theme'
 try{
  document.documentElement.classList.toggle('dark',localStorage.getItem(themeKey)==='dark')
@@ -23,10 +27,10 @@ if(document.documentElement.hasAttribute('data-sync')){
 </script>
 <style>
 *{box-sizing:border-box}
-html{background:var(--paper)}
+html{background:var(--paper);--keyboard:env(keyboard-inset-height,0px);--bottom:max(env(safe-area-inset-bottom,0px),var(--keyboard))}
 :root{--paper:white;--side:#f6f7f9;--ink:#20232b;--body:#383c45;--dim:#697180;--border:#e3e6eb;--blue:#305fd9;--selected:#e2ebff;--hover:#eceff4;--mark:#ffe495;color-scheme:light}
 .dark{--paper:#1c1e23;--side:#15171b;--ink:#f2f3f8;--body:#d8dae0;--dim:#a2a9ba;--border:#32353e;--blue:#91afff;--selected:#25385a;--hover:#282c34;--mark:#856518;color-scheme:dark}
-body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);margin:0;display:flex;height:100vh;height:100dvh;background:var(--paper);color:var(--ink);font:15px "Segoe UI",system-ui,sans-serif;overflow:hidden}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) var(--bottom) env(safe-area-inset-left);margin:0;display:flex;height:100vh;height:100dvh;background:var(--paper);color:var(--ink);font:15px "Segoe UI",system-ui,sans-serif;overflow:hidden}
 button,input,textarea{color:inherit;font:inherit;border:none;background:none;padding:0}
 button{cursor:pointer}
 button:hover{background:var(--hover)}
@@ -60,7 +64,7 @@ time{font-size:12px;color:var(--dim)}
 [aria-current=true] time,[aria-current=true] strong{color:var(--blue)}
 mark{background:var(--mark);color:inherit;border-radius:2px}
 #cloud{color:var(--blue);padding:5px}
-#notice{position:fixed;bottom:78px;left:50%;transform:translateX(-50%);padding:10px;background:var(--ink);color:var(--paper);border-radius:8px}
+#notice{position:fixed;bottom:calc(78px + var(--bottom));left:50%;transform:translateX(-50%);padding:10px;background:var(--ink);color:var(--paper);border-radius:8px}
 footer{border-top:1px solid var(--border);padding:9px 20px 9px 26px;justify-content:space-between;color:var(--dim);font-size:13px}
 main{flex:1}
 .bar{padding:16px 23px;gap:5px}
@@ -71,12 +75,12 @@ main{flex:1}
 #remove:hover{color:#e24b50}
 article{width:min(100% - 88px,720px);margin:clamp(22px,5vh,72px) auto 0;display:flex;flex-direction:column;min-height:0;flex:1}
 textarea{resize:none;outline:none;width:100%;display:block}
-#title{font: bold clamp(32px,3vw,43px)/1.2 Georgia,serif;letter-spacing:-1.2px;max-height:25vh;flex:none}
+#title{font: bold clamp(32px,3vw,43px)/1.2 Georgia,serif;letter-spacing:-1.2px;max-height:25vh;max-height:calc((100dvh - var(--keyboard)) / 4);flex:none}
 #meta{font-size:13px;color:var(--dim);margin:13px 0 30px}
 #body{font:17px/1.75 "Segoe UI",system-ui,sans-serif;flex:1;color:var(--body);padding-bottom:60px;scrollbar-width:thin}
 #empty,#noresults{text-align:center;margin:auto;color:var(--dim)}
 #noresults{padding:60px 0}
-#toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:13px 21px;border-radius:10px;white-space:nowrap;box-shadow:0 4px 22px #0002}
+#toast{position:fixed;bottom:calc(26px + var(--bottom));left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:13px 21px;border-radius:10px;white-space:nowrap;box-shadow:0 4px 22px #0002}
 #undo{margin-left:22px;font-weight:600;text-decoration:underline;background:none}
 [hidden],.focus aside,#back,#add{display:none}
 .focus #add{display:grid}
@@ -90,7 +94,7 @@ body:not(.editing) aside{display:flex}
 footer{padding:5px 10px;gap:4px}
 #cloud,#openBackups{min-height:44px}
 #status{margin-left:4px}
-#toast{bottom:calc(16px + env(safe-area-inset-bottom))}
+#toast{bottom:calc(16px + var(--bottom))}
 article{width:calc(100% - 44px);margin-top:15px}
 #body{font-size:16px}
 #meta{margin:10px 0 20px}
@@ -733,7 +737,7 @@ function createNote(heading='',text=''){
  persist(n)
  openNote(n,true)
  list.querySelector('[aria-current=true]').scrollIntoView({block:'nearest'})
- title.focus()
+ title.focus({preventScroll:true})
 }
 $('#pin').onclick=()=>{
  flush()
