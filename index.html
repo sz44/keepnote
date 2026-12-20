@@ -1,13 +1,27 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Notes</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>Keepnote</title>
+<meta name="theme-color" content="#3466e6">
+<script>
+if(document.documentElement.hasAttribute('data-sync')){
+ const manifest=document.createElement('link')
+ manifest.rel='manifest'
+ manifest.crossOrigin='use-credentials'
+ manifest.href='/manifest.webmanifest'
+ const favicon=document.createElement('link')
+ favicon.rel='icon'
+ favicon.href='/icon-192.png'
+ document.head.append(favicon)
+ document.head.append(manifest)
+}
+</script>
 <style>
 *{box-sizing:border-box}
 :root{--paper:white;--side:#f6f7f9;--ink:#20232b;--body:#383c45;--dim:#697180;--border:#e3e6eb;--blue:#305fd9;--selected:#e2ebff;--hover:#eceff4;--mark:#ffe495;color-scheme:light}
 .dark{--paper:#1c1e23;--side:#15171b;--ink:#f2f3f8;--body:#d8dae0;--dim:#a2a9ba;--border:#32353e;--blue:#91afff;--selected:#25385a;--hover:#282c34;--mark:#856518;color-scheme:dark}
-body{margin:0;display:flex;height:100vh;height:100dvh;background:var(--paper);color:var(--ink);font:15px "Segoe UI",system-ui,sans-serif;overflow:hidden}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);margin:0;display:flex;height:100vh;height:100dvh;background:var(--paper);color:var(--ink);font:15px "Segoe UI",system-ui,sans-serif;overflow:hidden}
 button,input,textarea{color:inherit;font:inherit;border:none;background:none;padding:0}
 button{cursor:pointer}
 button:hover{background:var(--hover)}
@@ -66,21 +80,29 @@ aside{width:100%;border:0}
 body:not(.editing) main,.editing aside,#toggle,kbd{display:none}
 body:not(.editing) aside{display:flex}
 #back{display:grid}
-.bar{padding:11px}
+.bar{padding:8px}
+.icon{width:44px;height:44px}
+footer{padding:5px 10px;gap:4px}
+#cloud,#openBackups{min-height:44px}
+#status{margin-left:4px}
+#toast{bottom:calc(16px + env(safe-area-inset-bottom))}
 article{width:calc(100% - 44px);margin-top:15px}
 #body{font-size:16px}
 #meta{margin:10px 0 20px}
 #query{font-size:16px}
 }
 #openBackups,#backups button{color:var(--blue);padding:6px;border-radius:6px}
-#backups{background:var(--paper);color:var(--ink);width:min(430px,92vw);border:1px solid var(--border);border-radius:14px;padding:22px;max-height:90dvh}
-#backups::backdrop{background:#10172a60}
+dialog{background:var(--paper);color:var(--ink);width:min(430px,92vw);border:1px solid var(--border);border-radius:14px;padding:22px;max-height:90dvh}
+dialog::backdrop{background:#10172a60}
 #backups .line{justify-content:space-between;align-items:center}
 #backupHeading{font-size:20px}
 #backups p{font-size:14px;color:var(--dim);margin:12px 0}
 #backups select,#preview{display:block;width:100%;padding:9px;margin:6px 0 12px;background:var(--side);color:inherit;border:1px solid var(--border);border-radius:6px;font:inherit}
 #preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:23dvh;overflow:auto}
 #backups button:disabled{opacity:.5;cursor:default}
+#sharedContent{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45dvh;overflow:auto;font:inherit}
+#shareDialog button{color:var(--blue);padding:12px}
+#shareDialog form{display:flex;justify-content:flex-end;gap:12px}
 </style>
 <aside>
 <header>
@@ -112,6 +134,11 @@ article{width:calc(100% - 44px);margin-top:15px}
 </article>
 <p id="empty" hidden></p>
 </main>
+<dialog id="shareDialog" aria-labelledby="shareHeading">
+ <strong id="shareHeading">Save to Keepnote?</strong>
+ <pre id="sharedContent"></pre>
+ <form method="dialog"><button value="cancel">Cancel</button><button value="save">Create note</button></form>
+</dialog>
 <dialog id="backups" aria-labelledby="backupHeading">
  <div class="line"><strong id="backupHeading">Backups</strong><button id="closeBackups">Close</button></div>
  <p>Daily at 03:00 UTC. Backups include only notes already synced to the cloud.</p>
@@ -284,6 +311,7 @@ async function refreshNotes(){
  }
  notes=next.concat([...live.values()].filter(n=>unsaved.has(n.id)||pending===n))
  const selected=notes.find(n=>n.id===current?.id)??matches()[0]
+ if(current&&!notes.some(n=>n.id===current.id)&&history.state?.view==='editor')showList()
  if(selected!==current)openNote(selected)
  else render()
 }
@@ -614,10 +642,45 @@ function details(){
  $('#pin').title=current.pinned?'Unpin note':'Pin note'
  status()
 }
+// Each mobile view gets one entry. Typing and sync refreshes never stack entries.
+const mobile=matchMedia('(max-width:720px)')
+function showEditor(n){
+ if(!mobile.matches)return
+ const state={view:'editor',id:n.id}
+ const view=history.state?.view
+ if(view==='editor'||(view==='search'&&!query.value))history.replaceState(state,'')
+ else history.pushState(state,'')
+ document.body.classList.remove('focus')
+ document.body.classList.add('editing')
+}
+function showList(){
+ if(!mobile.matches&&!history.state?.view)return
+ flush()
+ document.activeElement?.blur()
+ document.body.classList.remove('editing','focus')
+ if(history.state?.view==='editor')history.back()
+}
+function navigate(){
+ flush()
+ document.activeElement?.blur()
+ const state=history.state
+ const target=state?.view==='editor'&&notes.find(n=>n.id===state.id)
+ document.body.classList.toggle('editing',!!target)
+ document.body.classList.remove('focus')
+ if(!state?.view)query.value=''
+ if(!target&&state?.view==='editor')history.replaceState(null,'')
+ const found=matches()
+ openNote(target||(found.includes(current)?current:found[0]))
+}
+window.addEventListener('popstate',navigate)
+mobile.onchange=()=>{
+ if(mobile.matches)document.body.classList.remove('focus')
+ resize()
+}
 function openNote(n,show=false){
  flush()
  current=n
- if(show)document.body.classList.add('editing')
+ if(show&&n)showEditor(n)
  for(const el of document.querySelectorAll('article,#pin,#remove,#status'))el.hidden=!n
  $('#empty').hidden=!!n
  $('#empty').textContent=query.value?'No matching notes':'Create a note to start writing'
@@ -657,9 +720,10 @@ function edit(){
 }
 title.oninput=body.oninput=edit
 title.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();body.focus();body.setSelectionRange(0,0)}}
-$('#new').onclick=$('#add').onclick=()=>{
+$('#new').onclick=$('#add').onclick=()=>createNote()
+function createNote(heading='',text=''){
  query.value=''
- const n={id:crypto.randomUUID(),created:Date.now(),version:0,title:'',body:'',edited:Date.now(),pinned:false}
+ const n={id:crypto.randomUUID(),created:Date.now(),version:0,title:heading,body:text,edited:Date.now(),pinned:false}
  notes.unshift(n)
  persist(n)
  openNote(n,true)
@@ -679,7 +743,7 @@ $('#remove').onclick=()=>{
  deleted=current
  notes=notes.filter(n=>n!==deleted)
  persist(deleted,true)
- document.body.classList.remove('editing')
+ showList()
  openNote(matches()[0])
  $('#toast').hidden=false
  clearTimeout(timer)
@@ -693,6 +757,10 @@ $('#undo').onclick=()=>{
  $('#toast').hidden=true
 }
 query.oninput=()=>{
+ if(mobile.matches){
+  if(query.value&&!history.state?.view)history.pushState({view:'search'},'')
+  if(!query.value&&history.state?.view==='search')history.back()
+ }
  const found=matches()
  openNote(found.includes(current)?current:found[0])
  list.scrollTop=0
@@ -703,10 +771,11 @@ $('#theme').onclick=()=>{
  $('#theme').title=dark?'Light mode':'Dark mode'
 }
 $('#toggle').onclick=()=>{document.body.classList.toggle('focus');resize()}
-$('#back').onclick=()=>{flush();document.body.classList.remove('editing')}
+$('#back').onclick=showList
 document.onkeydown=e=>{
- if(backups.open)return
+ if(backups.open||$('#shareDialog').open)return
  if(e.key==='Escape'){
+  if(mobile.matches&&history.state?.view){history.back();return}
   flush()
   if(query.value){query.value='';query.oninput()}
   document.activeElement.blur()
@@ -714,17 +783,48 @@ document.onkeydown=e=>{
  }
  if(e.key==='/'&&!e.target.matches('input,textarea')){
   e.preventDefault()
+  if(mobile.matches&&history.state?.view==='editor'){
+   window.addEventListener('popstate',()=>query.focus(),{once:true})
+   showList()
+   return
+  }
   document.body.classList.remove('focus','editing')
   query.focus()
  }
+}
+function receiveShare(){
+ const data=document.documentElement.dataset.share
+ if(!data)return
+ delete document.documentElement.dataset.share
+ history.replaceState(null,'','/')
+ const [heading,text,url]=JSON.parse(decodeURIComponent(data))
+ const content=[text,url&&!text.includes(url)?url:''].filter(Boolean).join('\n\n')
+ if(!heading&&!content)return
+ const dialog=$('#shareDialog')
+ $('#sharedContent').textContent=[heading,content].filter(Boolean).join('\n\n')
+ dialog.onclose=()=>{
+  $('#sharedContent').textContent=''
+  if(dialog.returnValue==='save')createNote(heading.replace(/[\r\n]+/g,' '),content)
+ }
+ dialog.showModal()
 }
 window.onresize=resize
 document.body.inert=true
 $('#count').textContent='Loading notes…'
 load().then(()=>{
- openNote(matches()[0])
+ if(history.state?.view)navigate()
+ else openNote(matches()[0])
  document.body.inert=false
  startSync()
+ if(hosted){
+  receiveShare()
+  if('serviceWorker' in navigator){
+   navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>{
+    if(navigator.onLine&&!navigator.serviceWorker.controller)
+     notifyConflict('Offline launch unavailable. Reload when online')
+   })
+  }
+ }
 }).catch(error=>{
  console.error(error)
  $('#count').textContent='Could not load notes. Check browser storage and reload.'

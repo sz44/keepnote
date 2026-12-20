@@ -62,7 +62,7 @@ async function api(request, env, path) {
   return saved ? json(note(saved)) : error('Version conflict', 409)
 }
 
-export async function handle(request, env, html) {
+export async function handle(request, env, html, assets) {
   const {ACCESS_TEAM, ACCESS_AUD, OWNER_EMAIL} = env
   if (!ACCESS_TEAM || !/^[a-z0-9-]+$/.test(ACCESS_TEAM) || !ACCESS_AUD || !OWNER_EMAIL)
     return error('Access unconfigured', 503)
@@ -76,12 +76,15 @@ export async function handle(request, env, html) {
   const {pathname, origin} = new URL(request.url)
   if (request.headers.has('Origin') && request.headers.get('Origin') !== origin)
     return error('Forbidden', 403)
-  if (pathname === '/' || pathname === '/index.html') {
+  const asset = assets?.get(pathname)
+  if (asset || pathname === '/' || pathname === '/index.html') {
     if (!['GET','HEAD'].includes(request.method)) return error('Method not allowed', 405)
-    return new Response(request.method === 'HEAD' ? null : html.replace('<html ', '<html data-sync '), {headers: {
-      'Content-Type': 'text/html; charset=utf-8',
+    const [body, type] = asset ?? [html.replace('<html ', '<html data-sync '), 'text/html; charset=utf-8']
+    return new Response(request.method === 'HEAD' ? null : body, {headers: {
+      'X-Keepnote': 'shell',
+      'Content-Type': type,
       'Cache-Control': 'private, no-store',
-      'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+      'Content-Security-Policy': "default-src 'self'; worker-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
     }})
   }
   return api(request, env, pathname).catch(() => error('Storage unavailable', 503))

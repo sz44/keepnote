@@ -21,3 +21,13 @@ bucket_name = "keepnote-backups"
 
 [triggers]
 crons = ["0 3 * * *"]
+
+[[rules]]
+type = "Text"
+globs = ["**/sw.js"]
+fallthrough = true
+
+[[rules]]
+type = "Data"
+globs = ["**/*.png"]
+fallthrough = true

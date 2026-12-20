@@ -10,6 +10,15 @@ Open [index.html](index.html) in a browser. No installation, build step or Cloud
 
 **Use sample data while testing.** The prototype saves edits in the current browser’s IndexedDB. Clearing browser data, switching browsers or moving the HTML file may make notes unavailable. “Saved locally” only confirms a browser save. The standalone file never syncs.
 
+## Android installation and navigation
+
+Open the hosted site in Android Chrome, sign in, and let the first online load complete. In Chrome’s menu choose **Add to Home screen** and **Install** if offered. Launch the Keepnote icon for a standalone window. A plain shortcut may open a browser tab and may not appear in Android’s Share menu.
+
+- On phones, opening a note adds a history entry. Back returns to the list and preserves the search. Back again clears an active search. From the unfiltered list, Back leaves the app. Android may dismiss the keyboard first.
+- On Android installations that support share targets, choose **Share → Keepnote** for text and links. Review the preview and select **Create note** or **Cancel**. Files and images are unsupported.
+- After the first successful service worker installation, closing and reopening the app works offline. The service worker uses the network first and falls back to a cached copy of the interface when the network fails. It only caches the shell, manifest and icons. Online authentication errors are never cached as the app.
+- Offline access depends on the browser retaining local data. Anyone with access to an unlocked browser profile may read local notes offline, even after a Cloudflare session expires. Use a device lock and avoid shared profiles. Wait for **Synced** before clearing any site data.
+
 ## Local storage
 
 On first use, Keepnote imports notes from the original browser’s `localStorage` into the `keepnote` IndexedDB database. Open the same file in the same browser profile for migration. Existing IDs and edit times are preserved. Imported notes use their last edit time as their creation time. The old data stays untouched and becomes stale after migration.
@@ -59,7 +68,7 @@ The Worker bundles the same HTML file and authenticates every route. The standal
 
 The editor opens from IndexedDB first. The hosted app checks D1 on launch, after local commits, on reconnect, when returning to the tab and about every 30 seconds while visible. Each pass fetches the full collection including deletions. Searches stay local. The current design is intended for a small personal collection.
 
-Check the sidebar footer for cloud status. Click it to retry or choose **Sign in again** to renew an expired session in a new tab. Return to the editor to resume sync. An open tab works offline. Loading the hosted app from scratch still needs a connection.
+Check the sidebar footer for cloud status. Click it to retry or choose **Sign in again** to renew an expired session in a new tab. Return to the editor to resume sync. After initial setup, the hosted app can also start offline.
 
 - The local `sync` store tracks each last known server version and attempted upload. A lost response can be matched on retry. Acknowledging an older upload leaves newer edits queued.
 - If two devices edit a note independently, the cloud version keeps its ID. Local edits become a new note marked **(conflict copy)**. Review both and delete the unwanted copy. Untouched duplicate sample notes from old profiles defer to the cloud.
@@ -130,7 +139,6 @@ The proposed note record includes a stable ID, optional title, body, pin state, 
 
 ### Decisions still open
 
-- Whether to cache the app itself for a cold start without a network connection.
 - Whether to expire old snapshots and add a longer-lived trash view.
 
 ## Before using real notes
