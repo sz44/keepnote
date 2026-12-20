@@ -70,7 +70,9 @@ The Worker bundles the same HTML file and authenticates every route. The standal
 
 ### Background sync
 
-The editor opens from IndexedDB first. The hosted app checks D1 on launch, after local commits, on reconnect, when returning to the tab and about every 30 seconds while visible. Each pass fetches the full collection including deletions. Searches stay local. The current design is intended for a small personal collection.
+The editor opens from IndexedDB first. The hosted app checks D1 on launch, after local commits, on reconnect, when returning to the tab and about every 30 seconds while visible. New and upgraded profiles download the current collection once, in pages of 16 notes. Subsequent requests fetch only notes changed since the last checkpoint, including pins and deletions. An unchanged poll returns an empty list. Searches stay local.
+
+D1 triggers update a sequence number on every accepted write. The change index keeps one entry per note, so multiple edits between polls produce one latest record. The sequence is independent of device clocks. Each page and its checkpoint commit together in IndexedDB. If a page overlaps unsaved typing, the checkpoint waits for a retry. Upload acknowledgements never advance the download checkpoint, so writes from other devices cannot be skipped.
 
 Check the sidebar footer for cloud status. Click it to retry or choose **Sign in again** to renew an expired session in a new tab. Return to the editor to resume sync. After initial setup, the hosted app can also start offline.
 
@@ -102,6 +104,7 @@ Use Node.js 24 or newer and npm. Run `npm ci`, then `npm test`. The tests sign t
 
 ### API contract
 
+- `GET /api/notes?since=0` begins incremental sync. Use the returned `cursor` for the next request. Continue while `more` is true. Apply migration 0002 before deploying the updated Worker.
 - `GET /api/notes` returns a JSON object with a `notes` array including deleted records.
 - `PUT /api/notes/{id}` accepts JSON containing `id`, `title`, `body`, `pinned`, `created`, `edited`, `deletedAt` and `version`. Use milliseconds since epoch and a null deletion time for active notes. Send the full note with a deletion time to delete it. The combined title and body limit is 1,000,000 UTF-8 bytes.
 - Send version 0 to create or the last observed **server version** to update. A successful write returns the stored note with its new version. A stale write returns HTTP 409. The next sync fetches the cloud revision before retrying.

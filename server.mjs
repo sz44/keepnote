@@ -34,6 +34,19 @@ async function api(request, env, path) {
     return data ? json(data) : error('Backup not found', 404)
   }
   if (path === '/api/notes' && request.method === 'GET') {
+    const since = new URL(request.url).searchParams.get('since')
+    if (since !== null) {
+      if (!/^\d+$/.test(since) || !timestamp(Number(since))) return error('Invalid cursor', 400)
+      const limit = 16
+      const {results} = await db.prepare(`
+        SELECT c.seq, n.* FROM note_changes c JOIN notes n ON n.id = c.id
+        WHERE c.seq > ? ORDER BY c.seq LIMIT ?
+      `).bind(Number(since), limit + 1).all()
+      const more = results.length > limit
+      if (more) results.pop()
+      const cursor = results.at(-1)?.seq ?? Number(since)
+      return json({notes:results.map(({seq, ...row}) => note(row)), cursor, more})
+    }
     const {results} = await db.prepare('SELECT * FROM notes ORDER BY id').all()
     return json({notes: results.map(note)})
   }

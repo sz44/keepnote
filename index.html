@@ -239,8 +239,8 @@ function scheduleSync(delay=500){
  cloud.textContent='Sync pending'
  syncTimer=setTimeout(sync,delay)
 }
-async function requestNotes(note){
- const response=await fetch('/api/notes'+(note?'/'+encodeURIComponent(note.id):''),{
+async function requestNotes(note,since){
+ const response=await fetch('/api/notes'+(note?'/'+encodeURIComponent(note.id):'?since='+since),{
   method:note?'PUT':'GET',cache:'no-store',redirect:'manual',
   signal:AbortSignal.timeout(15000),
   headers:{'Content-Type':'application/json'},body:JSON.stringify(note)
@@ -270,61 +270,108 @@ function sameContent(a,b){
  return a && b && ['title','body','pinned','edited','deletedAt'].every(k=>a[k]===b[k])
 }
 
-// Keep the cloud revision independent of the editor's local revision.
-// Remember each attempted upload so a lost response can be recognized on retry.
-async function reconcile(remote){
+// '$' is outside the API's note ID alphabet. Store the checkpoint alongside
+// the per-note cloud versions so the same transaction commits both.
+const cursorKey='$cursor'
+let displayedCursor
+async function pullChanges(){
+ const tx=db.transaction(['sync','outbox'])
+ const queued=tx.objectStore('outbox').count()
+ const checkpoint=tx.objectStore('sync').get(cursorKey)
+ await transactionDone(tx)
+ let since=checkpoint.result?.cursor??0
+ let refresh=displayedCursor!==undefined&&displayedCursor!==since
+ try{
+  while(true){
+   const page=await requestNotes(undefined,since)
+   if(!Number.isSafeInteger(page.cursor)||page.cursor<since||
+      !Array.isArray(page.notes)||typeof page.more!=='boolean'||
+      (page.cursor===since&&(page.more||page.notes.length)))throw Error('Invalid sync page')
+   // A later local save schedules another pass. Idle polls need no write lock.
+   if(!page.notes.length&&!queued.result)return []
+   const result=await reconcile(page)
+   if(!result.deferred)since=page.cursor
+   if(result.changed)refresh=true
+   if(!page.more||result.deferred)return result.uploads
+  }
+ }finally{
+  // Render once per pull, even when a later page failed to download.
+  if(refresh)await refreshNotes()
+  displayedCursor=since
+ }
+}
+
+// Read only the records on this page and the pending uploads. A failed
+// transaction leaves its cursor untouched, so retrying replays the page.
+async function reconcile({notes:remote,cursor,more}){
  const tx=db.transaction(['notes','outbox','sync'],'readwrite')
  const done=transactionDone(tx)
  const store=tx.objectStore('notes'), queue=tx.objectStore('outbox'), bases=tx.objectStore('sync')
- const all=store.getAll(), dirty=queue.getAllKeys(), metadata=bases.getAll()
  const uploads=[]
- let conflict=''
- metadata.onsuccess=()=>{
-  const local=new Map(all.result.map(n=>[n.id,n]))
-  const queued=new Set(dirty.result)
-  const state=new Map(metadata.result.map(s=>[s.id,s]))
-  function stage(n,version){
-   const upload={...n,version}
-   uploads.push(upload)
-   bases.put({id:n.id,version,attempt:upload})
+ const visible=remote.length?new Map(notes.map(n=>[n.id,n])):null
+ let conflict='', changed=false, deferred=false
+ function stage(n,version){
+  if(more)return // Finish downloading before sending queued edits.
+  const upload={...n,version}
+  uploads.push(upload)
+  bases.put({id:n.id,version,attempt:upload})
+ }
+ function merge(id,n,base,r,dirty){
+  const version=base?.version??0
+  if(pending?.id===id||unsaved.has(id)){
+   // Never checkpoint past a remote edit hidden by in-progress typing.
+   if(r&&r.version>version)deferred=true
+   return
   }
-  for(const r of remote){
-   const id=r.id, n=local.get(id), base=state.get(id)
-   const version=base?.version??0
-   if(r.version<=version)continue
-   if(pending?.id===id||unsaved.has(id)){queued.delete(id);continue}
-   if(queued.delete(id)){
-    const sample=version===0 && n.version===1 && samples[id]?.[0]===n.title && samples[id]?.[1]===n.body
-    if(sameContent(n,r)){
-     queue.delete(id)
-     bases.put({id,version:r.version})
-     continue
-    }
-    if(r.version===version+1 && sameContent(base?.attempt,r)){
-     stage(n,r.version)
-     continue
-    }
-    if(!sample && n.deletedAt===null){
-     const copy=conflictCopy(n)
-     write(tx,copy)
-     stage(copy,0)
-     conflict='Local edits saved as a conflict copy'
-    }else if(n.deletedAt!==null && r.deletedAt===null){
-     conflict='Kept a cloud edit that conflicted with a deletion'
-    }
+  if(!r||r.version<=version){
+   // Another tab may already have acknowledged this revision.
+   if(r&&visible.get(id)?.version!==(n?.deletedAt===null?n.version:undefined))changed=true
+   if(dirty)stage(n,version)
+   return
+  }
+  bases.put({id,version:r.version})
+  if(dirty){
+   if(sameContent(n,r)){
     queue.delete(id)
+    return
    }
-   store.put({...r,version:(n?.version??0)+1})
-   bases.put({id,version:r.version})
+   // The server accepted our last write but the acknowledgement was lost.
+   if(r.version===version+1&&sameContent(base?.attempt,r)){
+    stage(n,r.version)
+    return
+   }
+   const sample=version===0&&n.version===1&&samples[id]?.[0]===n.title&&samples[id]?.[1]===n.body
+   if(!sample&&n.deletedAt===null){
+    const copy=conflictCopy(n)
+    write(tx,copy)
+    stage(copy,0)
+    conflict='Local edits saved as a conflict copy'
+   }else if(n.deletedAt!==null&&r.deletedAt===null){
+    conflict='Kept a cloud edit that conflicted with a deletion'
+   }
+   queue.delete(id)
   }
-  for(const id of queued){
-   if(!unsaved.has(id)&&pending?.id!==id)stage(local.get(id),state.get(id)?.version??0)
+  store.put({...r,version:(n?.version??0)+1})
+  changed=true
+ }
+ const dirtyKeys=queue.getAllKeys()
+ dirtyKeys.onsuccess=()=>{
+  const dirty=new Set(dirtyKeys.result)
+  const incoming=new Map(remote.map(n=>[n.id,n]))
+  const ids=new Set(incoming.keys())
+  if(!more)for(const id of dirty)ids.add(id)
+  let remaining=ids.size
+  for(const id of ids){
+   const local=store.get(id), base=bases.get(id)
+   base.onsuccess=()=>{
+    merge(id,local.result,base.result,incoming.get(id),dirty.has(id))
+    if(--remaining===0&&remote.length&&!deferred)bases.put({id:cursorKey,cursor})
+   }
   }
  }
  await done
  if(conflict)notifyConflict(conflict)
- await refreshNotes()
- return uploads
+ return {uploads,changed,deferred}
 }
 
 async function refreshNotes(){
@@ -376,8 +423,7 @@ async function sync(){
  let delay=30000
  try{
   await navigator.locks.request('keepnote-sync',async()=>{
-   const {notes:remote}=await requestNotes()
-   const uploads=await reconcile(remote)
+   const uploads=await pullChanges()
    let failure
    for(const upload of uploads){
     try{

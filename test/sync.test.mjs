@@ -1,3 +1,4 @@
+import {applyMigration} from './migrate.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
@@ -13,14 +14,16 @@ test('two browsers sync through local D1', {skip:!process.env.CHROME_PATH,timeou
   t.after(()=>proxy.dispose())
   const html=await readFile('index.html','utf8')
   const env={...proxy.env,ACCESS_TEAM:'test',ACCESS_AUD:'notes',OWNER_EMAIL:'owner@example.com'}
-  await env.DB.prepare(await readFile('migrations/0001_notes.sql','utf8')).run()
+  await applyMigration(env.DB,'0001_notes')
+  await applyMigration(env.DB,'0002_note_changes')
   const {privateKey,publicKey}=await generateKeyPair('RS256')
   const jwk=await exportJWK(publicKey)
   t.mock.method(globalThis,'fetch',async()=>Response.json({keys:[{...jwk,kid:'test'}]}))
   const token=await new SignJWT({iss:'https://test.cloudflareaccess.com',aud:['notes'],email:env.OWNER_EMAIL})
     .setExpirationTime('1h').setProtectedHeader({alg:'RS256',kid:'test'}).sign(privateKey)
   const url='https://notes.example.com/'
-  let drop=false, expired=false, hold
+  let drop=false, expired=false, hold, interrupt=false
+  const downloads=[]
   async function device(legacy=false){
     const page=await browser.newPage()
     page.setDefaultTimeout(6000)
@@ -32,6 +35,15 @@ test('two browsers sync through local D1', {skip:!process.env.CHROME_PATH,timeou
         method:req.method(),headers:{...req.headers(),'Cf-Access-Jwt-Assertion':expired?'':token},
         body:req.postData()
       }),env,html)
+      if(req.method()==='GET' && req.url().startsWith(url+'api/notes')){
+        const since=new URL(req.url()).searchParams.get('since')
+        assert.notEqual(since,null)
+        if(interrupt&&downloads.length===1){
+          interrupt=false
+          return route.abort()
+        }
+        if(response.ok)downloads.push({since:Number(since),...await response.clone().json()})
+      }
       if(hold && req.method()==='PUT'){
         const gate=hold
         hold=null
@@ -160,4 +172,46 @@ test('two browsers sync through local D1', {skip:!process.env.CHROME_PATH,timeou
   await synced(c)
   await sync(a)
   assert.equal((await contents(a)).length,6)
+
+  // Interrupt a multi-page pull. Reopening must resume after the committed page.
+  await sync(a)
+  await env.DB.batch(Array.from({length:35},(_,i)=>env.DB.prepare(
+    "INSERT INTO notes VALUES (?, '', 'sample', 0, 1, 1, NULL, 1)"
+  ).bind('bulk'+i)))
+  downloads.length=0
+  interrupt=true
+  await a.evaluate(()=>scheduleSync(0))
+  await a.getByText('Retry sync',{exact:true}).waitFor()
+  assert.equal(downloads[0].notes.length,16)
+  await a.reload()
+  await synced(a)
+  assert.equal(downloads[1].since,downloads[0].cursor)
+  assert.equal((await contents(a)).length,41)
+  await sync(a)
+  assert.deepEqual(downloads.at(-1).notes,[])
+  const last=downloads.at(-1).cursor
+  await a.reload()
+  await synced(a)
+  assert.equal(downloads.at(-1).since,last)
+  assert.deepEqual(downloads.at(-1).notes,[])
+  await env.DB.prepare("UPDATE notes SET pinned=1,version=version+1 WHERE id='bulk1'").run()
+  await sync(a)
+  assert.deepEqual(downloads.at(-1).notes.map(n=>n.id),['bulk1'])
+  assert.ok(await a.evaluate(()=>notes.find(n=>n.id==='bulk1').pinned))
+
+  // A page arriving during the autosave debounce must be replayed.
+  await env.DB.prepare("UPDATE notes SET body='remote',version=version+1 WHERE id='bulk1'").run()
+  const beforeEdit=downloads.at(-1).cursor
+  await a.evaluate(async()=>{
+    openNote(notes.find(n=>n.id==='bulk1'))
+    body.value='still typing'
+    edit()
+    clearTimeout(saveTimer)
+    await pullChanges()
+    flush()
+  })
+  await synced(a)
+  assert.equal(downloads.at(-1).since,beforeEdit)
+  assert.ok((await contents(a)).includes('still typing'))
+  assert.ok((await contents(a)).includes('remote'))
 })
