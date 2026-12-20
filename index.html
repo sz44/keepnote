@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Notes</title>
+<style>
+*{box-sizing:border-box}
+:root{--paper:white;--side:#f6f7f9;--ink:#20232b;--body:#383c45;--dim:#697180;--border:#e3e6eb;--blue:#305fd9;--selected:#e2ebff;--hover:#eceff4;--mark:#ffe495;color-scheme:light}
+.dark{--paper:#1c1e23;--side:#15171b;--ink:#f2f3f8;--body:#d8dae0;--dim:#a2a9ba;--border:#32353e;--blue:#91afff;--selected:#25385a;--hover:#282c34;--mark:#856518;color-scheme:dark}
+body{margin:0;display:flex;height:100vh;height:100dvh;background:var(--paper);color:var(--ink);font:15px "Segoe UI",system-ui,sans-serif;overflow:hidden}
+button,input,textarea{color:inherit;font:inherit;border:none;background:none;padding:0}
+button{cursor:pointer}
+button:hover{background:var(--hover)}
+button:focus-visible{outline:2px solid var(--blue)}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+aside,main{display:flex;flex-direction:column;min-width:0}
+aside{width:clamp(316px,28vw,390px);background:var(--side);border-right:1px solid var(--border)}
+header,.bar,.search,.line,h2,footer,#status{display:flex;align-items:center}
+header{padding:26px 24px 20px;gap:11px}
+h1{font-size:25px;letter-spacing:-1px;margin:0;font-weight:650}
+.logo{height:31px;width:31px;stroke:none}
+.icon{display:grid;place-items:center;width:36px;height:36px;border-radius:9px;color:var(--dim)}
+#new{margin-left:auto;background:#3466e6;color:white;box-shadow:0 2px 4px #123eaf20}
+#new:hover{background:#2455cd}
+.search{background:var(--paper);border:1px solid var(--border);border-radius:10px;margin:0 23px;padding:0 11px;gap:8px;color:var(--dim);box-shadow:0 1px 2px #11182706;height:41px;flex:none}
+.search:focus-within{border-color:var(--blue)}
+.search svg{width:18px}
+#query{width:100%;outline:none;font-size:14px;color:var(--ink)}
+::placeholder{color:var(--dim);opacity:.85}
+kbd{font:12px system-ui;border:1px solid var(--border);border-radius:4px;padding:0 6px}
+#list{overflow:auto;flex:1;padding:0 13px 20px;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+h2{font-size:11px;text-transform:uppercase;letter-spacing:1.35px;color:var(--dim);font-weight:650;gap:7px;margin:24px 13px 9px}
+h2 svg{width:14px;height:14px;fill:currentColor}
+.row{display:block;width:100%;border-radius:11px;text-align:left;padding:14px;margin-bottom:3px}
+.row[aria-current=true]{background:var(--selected)}
+.line{gap:12px}
+strong,.preview{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+strong{font-size:15px;font-weight:600;flex:1}
+time{font-size:12px;color:var(--dim)}
+.preview{color:var(--dim);font-size:13.5px;margin-top:5px;line-height:20px}
+[aria-current=true] time,[aria-current=true] strong{color:var(--blue)}
+mark{background:var(--mark);color:inherit;border-radius:2px}
+footer{border-top:1px solid var(--border);padding:9px 20px 9px 26px;justify-content:space-between;color:var(--dim);font-size:13px}
+main{flex:1}
+.bar{padding:16px 23px;gap:5px}
+#status{font-size:13px;color:var(--dim);gap:6px;margin-left:12px;margin-right:auto}
+#status svg{width:16px}
+#pin[aria-pressed=true]{color:var(--blue);background:var(--selected)}
+#pin[aria-pressed=true] svg{fill:currentColor}
+#remove:hover{color:#e24b50}
+article{width:min(100% - 88px,720px);margin:clamp(22px,5vh,72px) auto 0;display:flex;flex-direction:column;min-height:0;flex:1}
+textarea{resize:none;outline:none;width:100%;display:block}
+#title{font: bold clamp(32px,3vw,43px)/1.2 Georgia,serif;letter-spacing:-1.2px;max-height:25vh;flex:none}
+#meta{font-size:13px;color:var(--dim);margin:13px 0 30px}
+#body{font:17px/1.75 "Segoe UI",system-ui,sans-serif;flex:1;color:var(--body);padding-bottom:60px;scrollbar-width:thin}
+#empty,#noresults{text-align:center;margin:auto;color:var(--dim)}
+#noresults{padding:60px 0}
+#toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:13px 21px;border-radius:10px;white-space:nowrap;box-shadow:0 4px 22px #0002}
+#undo{margin-left:22px;font-weight:600;text-decoration:underline;background:none}
+[hidden],.focus aside,#back,#add{display:none}
+.focus #add{display:grid}
+@media(max-width:720px){
+aside{width:100%;border:0}
+body:not(.editing) main,.editing aside,#toggle,kbd{display:none}
+body:not(.editing) aside{display:flex}
+#back{display:grid}
+.bar{padding:11px}
+article{width:calc(100% - 44px);margin-top:15px}
+#body{font-size:16px}
+#meta{margin:10px 0 20px}
+#query{font-size:16px}
+}
+</style>
+<aside>
+<header>
+<svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+<rect x="2" y="5" width="23" height="26" rx="5" fill="#93b9ff" transform="rotate(-9 13 17)"/>
+<rect x="6" y="1" width="24" height="28" rx="5" fill="#3466e6"/>
+<path d="M12 9h12m-12 5h12m-12 5h7" stroke="white" stroke-width="2"/>
+</svg>
+<h1>Notes</h1>
+<button class="icon" id="new" title="New note" data-icon="compose"></button>
+</header>
+<label class="search"><span style="display:flex" data-icon="search"></span><input id="query" type="search" aria-label="Search notes" placeholder="Search notes" autocomplete="off"><kbd>/</kbd></label>
+<nav id="list" aria-label="Notes"></nav>
+<footer><span id="count"></span><button class="icon" id="theme" title="Dark mode" data-icon="moon"></button></footer>
+</aside>
+<main>
+<div class="bar">
+<button class="icon" id="toggle" title="Toggle sidebar" data-icon="panel"></button>
+<button class="icon" id="back" title="Back to notes" data-icon="back"></button>
+<span id="status" role="status"></span>
+<button class="icon" id="add" title="New note" data-icon="compose"></button>
+<button class="icon" id="pin" title="Pin note" data-icon="pin"></button>
+<button class="icon" id="remove" title="Delete note" data-icon="trash"></button>
+</div>
+<article>
+<textarea id="title" rows="1" placeholder="Untitled" aria-label="Note title"></textarea>
+<div id="meta"></div>
+<textarea id="body" placeholder="Start writing…" aria-label="Note text"></textarea>
+</article>
+<p id="empty" hidden></p>
+</main>
+<div id="toast" role="status" hidden>Note deleted<button id="undo">Undo</button></div>
+<script>
+const $ = selector => document.querySelector(selector)
+const paths = {
+ compose:'M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7 M17 4l3 3 M21 6l-10 10-4 1 1-4L18 3a2.12 2.12 0 0 1 3 3Z',
+ search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
+ panel:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M9 4v16',
+ pin:'M14 3l7 7-3 1-4 4v4l-9-9h4l4-4Z M9.5 14.5 3 21',
+ trash:'M3 6h18M9 6V3h6v3M5 6l1 14q0 1 2 1h8q2 0 2-1l1-14M10 10v7m4-7v7',
+ moon:'M21 14a9 9 0 0 1-11-11 9 9 0 1 0 11 11Z',
+ sun:'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
+ back:'M15 5l-7 7 7 7',
+ check:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12l3 3 5-6'
+}
+const icon = name => '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[name]+'"/></svg>'
+document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon))
+const samples = [
+ ['A weekend in Kyoto',`I want to leave most of Saturday open. Just a few places to aim for, with plenty of time to get lost in between.
+
+Saturday — the east side
+
+Start early at Nanzen-ji, then walk north along the Philosopher’s Path. Stop for coffee near the canal and pick up a few postcards at the little paper shop.
+
+Lunch at Omen if the line looks reasonable. Otherwise, find a bowl of noodles on the walk back.
+
+Sunday — across the river
+
+Rent bikes near the station and follow the Kamo River north. Bring a book and something to sit on by the stepping stones.
+
+Before heading home, pick up tea for Sam and a new notebook for the next trip.`],
+ ['Books to read','The Creative Act — Rick Rubin\nThe Dispossessed — Ursula K. Le Guin\nPiranesi — Susanna Clarke'],
+ ['Kitchen ideas','Open shelves above the coffee station. Look for a narrow oak shelf and brass hooks.'],
+ ['Morning pages','It was quiet enough to hear the rain on the skylight today. I wrote three pages before breakfast.'],
+ ['Lemon pasta','Zest two lemons and grate a generous handful of parmesan. Save a cup of pasta water before draining.'],
+ ['Studio measurements','Window wall — 3.4 m\nDesk — 140 × 70 cm\nSpace beside the door — 82 cm'],
+ ['Film rolls','Portra 400 for the trip to Kyoto. Take the 35mm lens and a spare battery.'],
+ ['Garden plans','Plant rosemary near the steps. Move the mint into a pot of its own.'],
+ ['Coffee ratios','18 g beans, 300 g water. Bloom for 40 seconds, then pour in three stages.'],
+ ['Gift ideas','A linen apron for June and a folding map of the coastline for Dad.']
+]
+const query=$('#query'), title=$('#title'), body=$('#body'), list=$('#list')
+const prefix='plain-notes.v1.'
+let notes=[], current, deleted, timer, available=true
+try {
+ if(localStorage[prefix+'started']){
+  notes=Object.keys(localStorage).filter(k=>k.startsWith(prefix+'note.')).map(k=>JSON.parse(localStorage[k]))
+ } else {
+  notes=samples.map(([title,body],i)=>({title,body,id:String(i),pinned:i<2,edited:Date.now()-[12,165,233,1440,1750,2940,4320,7200,8500,11000][i]*60000}))
+  notes.forEach(n=>localStorage.setItem(prefix+'note.'+n.id,JSON.stringify(n)))
+  localStorage.setItem(prefix+'started','1')
+ }
+} catch {available=false}
+function status(){
+ $('#status').innerHTML=available?icon('check')+'Saved locally':'Storage unavailable · unsaved'
+}
+function persist(n,remove=false){
+ try{
+  const key=prefix+'note.'+n.id
+  if(remove)localStorage.removeItem(key)
+  else localStorage.setItem(key,JSON.stringify(n))
+ }catch{available=false}
+ status()
+}
+function highlight(el,text,term){
+ if(!term){el.textContent=text;return}
+ const pattern=new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi')
+ let start=0
+ for(const match of text.matchAll(pattern)){
+  const mark=document.createElement('mark')
+  mark.textContent=match[0]
+  el.append(text.slice(start,match.index),mark)
+  start=match.index+term.length
+ }
+ el.append(text.slice(start))
+}
+function matches(){
+ const q=query.value.trim().toLowerCase()
+ return notes.filter(n=>!q||n.title.toLowerCase().includes(q)||n.body.toLowerCase().includes(q))
+ .sort((a,b)=>b.pinned-a.pinned||b.edited-a.edited)
+}
+function render(){
+ const term=query.value.trim(), found=matches()
+ list.replaceChildren()
+ let last
+ for(const n of found){
+  if(last!==n.pinned){
+   const heading=document.createElement('h2')
+   heading.innerHTML=n.pinned?icon('pin')+'Pinned':'All notes'
+   if(!n.pinned && last===true)heading.textContent='Other notes'
+   list.append(heading)
+   last=n.pinned
+  }
+  const row=document.createElement('button')
+  row.className='row'
+  row.setAttribute('aria-current',n===current)
+  row.innerHTML='<span class="line"><strong></strong><time></time></span><span class="preview"></span>'
+  highlight(row.querySelector('strong'),n.title.trim()||'Untitled',term)
+  const date=new Date(n.edited)
+  row.querySelector('time').textContent=date.toDateString()===new Date().toDateString()?date.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):date.toLocaleDateString('en-US',{month:'short',day:'numeric'})
+  const pos=n.body.toLowerCase().indexOf(term.toLowerCase())
+  const snippet=pos>15?'…'+n.body.slice(pos-12):n.body.trim()
+  highlight(row.lastChild,snippet.slice(0,150)||'No additional text',term)
+  row.onclick=()=>openNote(n,true)
+  list.append(row)
+ }
+ if(!found.length)list.innerHTML='<p id="noresults">'+(term?'No matching notes':'No notes yet')+'</p>'
+ $('#count').textContent=found.length+(term?' result':' note')+(found.length===1?'':'s')
+}
+function resize(){
+ title.style.height='auto'
+ title.style.height=title.scrollHeight+'px'
+}
+function details(){
+ $('#meta').textContent=new Date(current.edited).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'})
+ $('#pin').setAttribute('aria-pressed',current.pinned)
+ $('#pin').title=current.pinned?'Unpin note':'Pin note'
+ status()
+}
+function openNote(n,show=false){
+ flush()
+ current=n
+ if(show)document.body.classList.add('editing')
+ for(const el of document.querySelectorAll('article,#pin,#remove,#status'))el.hidden=!n
+ $('#empty').hidden=!!n
+ $('#empty').textContent=query.value?'No matching notes':'Create a note to start writing'
+ if(n){
+  title.value=n.title
+  body.value=n.body
+  body.scrollTop=0
+  details()
+  resize()
+ }
+ render()
+}
+let saveTimer, pending
+function flush(){
+ clearTimeout(saveTimer)
+ if(pending){
+  persist(pending)
+  pending=null
+  render()
+ }
+}
+window.addEventListener('pagehide',flush)
+document.addEventListener('visibilitychange',()=>{if(document.hidden) flush()})
+function edit(){
+ current.title=title.value.replace(/[\r\n]/g,' ')
+ current.body=body.value
+ current.edited=Date.now()
+ details()
+ resize()
+ pending=current
+ $('#status').textContent='Saving…'
+ clearTimeout(saveTimer)
+ saveTimer=setTimeout(flush,200)
+}
+title.oninput=body.oninput=edit
+title.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();body.focus();body.setSelectionRange(0,0)}}
+$('#new').onclick=$('#add').onclick=()=>{
+ query.value=''
+ const n={id:String(Date.now()),title:'',body:'',edited:Date.now(),pinned:false}
+ notes.unshift(n)
+ persist(n)
+ openNote(n,true)
+ list.querySelector('[aria-current=true]').scrollIntoView({block:'nearest'})
+ title.focus()
+}
+$('#pin').onclick=()=>{
+ flush()
+ current.pinned=!current.pinned
+ persist(current)
+ details()
+ render()
+ list.querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'})
+}
+$('#remove').onclick=()=>{
+ flush()
+ deleted=current
+ notes=notes.filter(n=>n!==deleted)
+ persist(deleted,true)
+ document.body.classList.remove('editing')
+ openNote(matches()[0])
+ $('#toast').hidden=false
+ clearTimeout(timer)
+ timer=setTimeout(()=>$('#toast').hidden=true,10000)
+}
+$('#undo').onclick=()=>{
+ notes.push(deleted)
+ query.value=''
+ persist(deleted)
+ openNote(deleted,true)
+ $('#toast').hidden=true
+}
+query.oninput=()=>{
+ const found=matches()
+ openNote(found.includes(current)?current:found[0])
+ list.scrollTop=0
+}
+$('#theme').onclick=()=>{
+ const dark=document.body.classList.toggle('dark')
+ $('#theme').innerHTML=icon(dark?'sun':'moon')
+ $('#theme').title=dark?'Light mode':'Dark mode'
+}
+$('#toggle').onclick=()=>{document.body.classList.toggle('focus');resize()}
+$('#back').onclick=()=>{flush();document.body.classList.remove('editing')}
+document.onkeydown=e=>{
+ if(e.key==='Escape'){
+  flush()
+  if(query.value){query.value='';query.oninput()}
+  document.activeElement.blur()
+  document.body.classList.remove('editing')
+ }
+ if(e.key==='/'&&!e.target.matches('input,textarea')){
+  e.preventDefault()
+  document.body.classList.remove('focus','editing')
+  query.focus()
+ }
+}
+window.onresize=resize
+openNote(matches()[0])
+</script>
+</html>
