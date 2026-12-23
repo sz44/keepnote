@@ -20,8 +20,8 @@ Open the hosted site in Android Chrome, sign in, and let the first online load c
 - Blank new notes stay in memory until you enter text. Leaving an untouched or whitespace-only draft discards it. Clearing a previously saved note keeps the record.
 - On phones, opening a note adds a history entry. Back returns to the list and preserves the search. Back again clears an active search. From the unfiltered list, Back leaves the app. Android may dismiss the keyboard first.
 - On Android installations that support share targets, choose **Share → Keepnote** for text and links. Review the preview and select **Create note** or **Cancel**. Files and images are unsupported.
-- After the first successful service worker installation, closing and reopening the app works offline. The service worker uses the network first and falls back to a cached copy of the interface when the network fails. It only caches the shell, manifest and icons. Online authentication errors are never cached as the app.
-- Offline access depends on the browser retaining local data. Anyone with access to an unlocked browser profile may read local notes offline, even after a Cloudflare session expires. Use a device lock and avoid shared profiles. Wait for **Synced** before clearing any site data.
+- After the first authenticated installation, the service worker opens the cached interface immediately and checks for updates in the background. A new profile or an evicted cache still requires an online login. It only caches the shell, manifest and icons. Online authentication errors are never cached as the app.
+- Offline access depends on the browser retaining local data. Anyone with access to an unlocked browser profile can read and edit local notes online or offline, even after a Cloudflare session expires. Use a device lock and avoid shared profiles. Wait for **Synced** before clearing any site data.
 
 ## Local storage
 
@@ -74,7 +74,7 @@ The editor opens from IndexedDB first. The hosted app checks D1 on launch, after
 
 D1 triggers update a sequence number on every accepted write. The change index keeps one entry per note, so multiple edits between polls produce one latest record. The sequence is independent of device clocks. Each page and its checkpoint commit together in IndexedDB. If a page overlaps unsaved typing, the checkpoint waits for a retry. Upload acknowledgements never advance the download checkpoint, so writes from other devices cannot be skipped.
 
-Check the sidebar footer for cloud status. Click it to retry or choose **Sign in again** to renew an expired session in a new tab. Return to the editor to resume sync. After initial setup, the hosted app can also start offline.
+Check the sidebar footer for cloud status. Click it to retry or choose **Sign in again** to renew an expired session in a new tab. The login link always uses the network. Return to the editor to resume sync. Local saves continue while signed out. After initial setup, the hosted app can also start offline.
 
 - The local `sync` store tracks each last known server version and attempted upload. A lost response can be matched on retry. Acknowledging an older upload leaves newer edits queued.
 - If two devices edit a note independently, the cloud version keeps its ID. Local edits become a new note marked **(conflict copy)**. Review both and delete the unwanted copy. Untouched duplicate sample notes from old profiles defer to the cloud.
@@ -99,6 +99,7 @@ Use Node.js 24 or newer and npm. Run `npm ci`, then `npm test`. The tests sign t
 
 1. Run `npx wrangler login` and `npx wrangler d1 create keepnote`. Copy `wrangler.example.toml` to the Git-ignored `wrangler.toml`. Enable R2, run `npx wrangler r2 bucket create keepnote-backups` and keep the bucket private. Set the database ID and a dedicated hostname in your Cloudflare zone.
 2. In Cloudflare Zero Trust, create a self-hosted Access application covering the entire hostname, including the API. Allow only your email address. Set `ACCESS_TEAM` to the team slug before `.cloudflareaccess.com` and `ACCESS_AUD` to the application audience tag. See [Cloudflare Access token validation](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/).
+   For fewer login prompts on trusted devices, set this application’s session duration to one month and let the owner policy inherit it. The global session setting affects other applications too.
 3. Run `npx wrangler d1 migrations apply keepnote --remote`, then `npx wrangler deploy`. Run `npx wrangler secret put OWNER_EMAIL` and enter the same allowed email. The Worker rejects requests until all three settings are present. Preview and workers.dev URLs are disabled.
 4. Verify that signed-out visitors cannot read the app or API. Sign in as the owner and open `/api/notes` to verify the database connection. A new database returns an empty notes array. Access protects network requests. Anyone with access to the browser profile may still read local data.
 

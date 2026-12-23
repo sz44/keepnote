@@ -1,5 +1,5 @@
 // Cache only the authenticated application shell, never API data or login pages.
-const cacheName = 'keepnote-shell-v1'
+const cacheName = 'keepnote-shell-v2'
 const assets = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png']
 
 self.addEventListener('install', event => {
@@ -20,27 +20,29 @@ self.addEventListener('activate', event => {
     for (const key of await caches.keys()) {
       if (key.startsWith('keepnote-shell-') && key !== cacheName) await caches.delete(key)
     }
-    // Start the Access check in parallel with service worker startup.
-    if (self.registration.navigationPreload) await self.registration.navigationPreload.enable()
+    if (self.registration.navigationPreload) await self.registration.navigationPreload.disable()
     await self.clients.claim()
   })())
 })
 
+// Launch from this profile's installed shell. Login redirects and errors must
+// never replace it. A successful refresh is used on the next launch.
 async function load(event, request, key) {
-  let response
-  try {
-    const preload = request.mode === 'navigate' && await event.preloadResponse
-    response = preload || await fetch(request)
-  } catch (error) {
-    const cached = await caches.match(key, {cacheName})
-    if (cached) return cached
-    throw error
+  const cached = await caches.match(key, {cacheName})
+  if (cached) {
+    const refresh = fetch(key, {credentials:'include', redirect:'manual', cache:'no-store'})
+    event.waitUntil(refresh.then(async response => {
+      if (response.ok && response.headers.get('X-Keepnote') === 'shell') {
+        const cache = await caches.open(cacheName)
+        await cache.put(key, response)
+      }
+    }).catch(() => {}))
+    return cached
   }
+  const response = await fetch(request)
   if (response.ok && response.headers.get('X-Keepnote') === 'shell') {
     const copy = response.clone()
-    event.waitUntil(caches.open(cacheName).then(cache => cache.put(key, copy)).catch(() => {
-      // Storage may be full. Keep serving the live response.
-    }))
+    event.waitUntil(caches.open(cacheName).then(cache => cache.put(key, copy)).catch(() => {}))
   }
   return response
 }

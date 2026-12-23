@@ -232,11 +232,12 @@ const recoveryKey=prefix+'recovery.'
 // Only the authenticated Worker enables sync. The standalone file stays local.
 const hosted=document.documentElement.hasAttribute('data-sync')
 const cloud=$('#cloud')
-let syncing=false, syncTimer, retryDelay=2000, rerun=false
+let loginRequired=false, syncing=false, syncTimer, retryDelay=2000, rerun=false
 function scheduleSync(delay=500){
  if(!hosted)return
  clearTimeout(syncTimer)
  if(!navigator.onLine){cloud.textContent='Offline';return}
+ if(loginRequired&&delay!==0){cloud.textContent='Sign in again';return}
  if(syncing){rerun=true;return}
  cloud.textContent='Sync pending'
  syncTimer=setTimeout(sync,delay)
@@ -453,10 +454,12 @@ async function sync(){
    }
    if(failure)throw failure
   })
+  loginRequired=false
   retryDelay=2000
   cloud.textContent=pending||unsaved.size||rerun?'Sync pending':'Synced'
   if(rerun)delay=500
  }catch(error){
+  loginRequired=error.message==='Sign in again'
   cloud.textContent=!navigator.onLine?'Offline':
    ['Sign in again','Note too large'].includes(error.message)?error.message:'Retry sync'
   delay=retryDelay
@@ -464,7 +467,7 @@ async function sync(){
  }finally{
   syncing=false
   clearTimeout(syncTimer)
-  syncTimer=setTimeout(sync,delay)
+  if(!loginRequired)syncTimer=setTimeout(sync,delay)
  }
 }
 function startSync(){
@@ -473,7 +476,8 @@ function startSync(){
  $('#openBackups').hidden=false
  cloud.onclick=()=>{
   if(cloud.textContent==='Sign in again'){
-   window.open('/','_blank','noopener')
+   // A dedicated network navigation avoids reopening the cached app.
+   window.open('/?login=1','_blank','noopener')
   }else scheduleSync(0)
  }
  for(const event of ['online','offline','focus','pageshow'])window.addEventListener(event,()=>scheduleSync(0))
@@ -654,7 +658,7 @@ function persist(n,remove=false){
  n.version++
  const entry={note:{...n},failed:false}
  unsaved.set(n.id,entry)
- if(hosted)cloud.textContent=navigator.onLine?'Sync pending':'Offline'
+ if(hosted&&!loginRequired)cloud.textContent=navigator.onLine?'Sync pending':'Offline'
  status()
  function fail(){
   entry.failed=true
@@ -924,7 +928,7 @@ function edit(){
  current.edited=Date.now()
  details()
  pending=current
- if(hosted)cloud.textContent=navigator.onLine?'Sync pending':'Offline'
+ if(hosted&&!loginRequired)cloud.textContent=navigator.onLine?'Sync pending':'Offline'
  $('#status').textContent='Saving…'
  clearTimeout(saveTimer)
  saveTimer=setTimeout(flush,200)
@@ -1041,7 +1045,7 @@ document.body.inert=true
 $('#count').textContent='Loading notes…'
 load().then(()=>{
  const action=hosted&&new URLSearchParams(location.search).get('action')
- if(action==='search'||action==='new')history.replaceState(null,'','/')
+ if(action==='search'||action==='new'||location.search==='?login=1')history.replaceState(null,'','/')
  document.body.inert=false
  if(action==='new')createNote()
  else if(history.state?.view)navigate()
